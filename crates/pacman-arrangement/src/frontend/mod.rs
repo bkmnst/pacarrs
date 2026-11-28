@@ -20,7 +20,7 @@ use ncv2_core::system::frame;
 #[cfg(not(feature = "sdl3"))]
 use ncv2_desktop::run_window_timed;
 use ncv2_desktop::{Settings, write_png};
-use ncv2_graphics::{Frame, render_screen};
+use ncv2_graphics::Frame;
 use ncv2_rom::RomSet;
 use pacman_arrangement::boot;
 
@@ -193,6 +193,18 @@ impl Session {
                         pixels,
                     );
                 }
+                fn render_with_lookahead(
+                    &mut self,
+                    pixels: &mut [u32],
+                    run_ahead: bool,
+                ) -> Result<()> {
+                    self.session.core.render_native_with_lookahead(
+                        self.roms,
+                        ncv2_graphics::PixelFormat::Argb8888,
+                        pixels,
+                        run_ahead,
+                    )
+                }
                 fn drain_audio(&mut self) -> Vec<[i16; 2]> {
                     self.session.core.drain_audio()
                 }
@@ -214,6 +226,7 @@ impl Session {
                 scanlines: self.settings.scanlines,
                 fullscreen: self.settings.fullscreen,
                 vsync: self.settings.vsync,
+                run_ahead: self.settings.run_ahead,
                 stick_mode: self.settings.stick_mode,
                 stick_deadzone: self.settings.stick_deadzone,
             };
@@ -249,7 +262,7 @@ impl Session {
                     app_id: "pacman-arrangement",
                     icon_png: include_bytes!("../../assets/icon/icon-64.png"),
                 }),
-                self.render(roms),
+                self.render(roms)?,
                 self.settings.clone(),
                 settings_path.as_deref(),
                 None,
@@ -265,7 +278,7 @@ impl Session {
                     #[cfg(not(feature = "audio"))]
                     drop(pcm);
                     Ok((
-                        Some(self.render(roms)),
+                        Some(self.render(roms)?),
                         std::time::Duration::from_secs_f64(
                             frame::pixel_clocks(self.core.machine()) as f64 / 6_144_000.0,
                         ),
@@ -323,10 +336,20 @@ impl Session {
         )
     }
 
-    fn render(&mut self, roms: &RomSet) -> Frame<u32> {
-        let machine = self.core.machine();
-        let video = machine.vdp.display_state(machine.gfx_bank);
-        render_screen(&video, &roms.graphics).0
+    fn render(&mut self, roms: &RomSet) -> Result<Frame<u32>> {
+        let video = self
+            .core
+            .machine()
+            .vdp
+            .display_state(self.core.machine().gfx_bank);
+        let mut native = Frame::filled(video.width, video.height, 0);
+        self.core.render_native_with_lookahead(
+            roms,
+            ncv2_graphics::PixelFormat::Xrgb8888,
+            &mut native.pixels,
+            self.options.frames.is_none() && self.settings.run_ahead,
+        )?;
+        Ok(native.rotate_cw())
     }
 
     fn run_headless(&mut self, tasks: &mut dyn Tasks, roms: &RomSet, frames: u64) -> Result<()> {
@@ -364,7 +387,7 @@ impl Session {
                 }
             }
             if let Some(paths) = snapshots_by_frame.remove(&at) {
-                let frame = self.render(roms);
+                let frame = self.render(roms)?;
                 for path in paths {
                     write_png(&path, &frame)
                         .with_context(|| format!("writing {}", path.display()))?;

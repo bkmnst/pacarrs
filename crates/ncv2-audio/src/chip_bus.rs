@@ -109,7 +109,7 @@ impl ChipBus for C352Bus<'_> {
         if self.sample < sample {
             if let Some(output) = &mut self.output {
                 for _ in self.sample..sample {
-                    let [left, right, ..] = self.chip.tick(&self.samples);
+                    let [left, right] = self.chip.tick_front(&self.samples);
                     if output.len() == 16_384 {
                         output.pop_front();
                     }

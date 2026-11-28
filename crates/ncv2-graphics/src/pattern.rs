@@ -42,15 +42,52 @@ fn offset_4bpp(x: usize, y: usize) -> usize {
     X_BLOCKS[x >> 3] * 256 + (x & 7) * 4 + Y_BLOCKS[y >> 3] * 256 + (y & 7) * 32
 }
 
+#[inline]
+fn wrap_code(code: u32, count: u32) -> u32 {
+    if count.is_power_of_two() {
+        code & (count - 1)
+    } else {
+        code % count
+    }
+}
+
+/// A decoded tile row; wrapping and row addressing happen once per run.
+pub(crate) struct PatternRow<'a> {
+    data: &'a [u8],
+    base: usize,
+    eight_bpp: bool,
+}
+
+impl PatternRow<'_> {
+    #[inline]
+    pub(crate) fn pen(&self, x: usize) -> u8 {
+        if self.data.is_empty() {
+            return 0;
+        }
+        if self.eight_bpp {
+            self.data[self.base + (x >> 3) * 64 + (x & 7)]
+        } else {
+            let byte = self.data[self.base + (x >> 3) * 32 + ((x & 7) >> 1)];
+            if x & 1 == 0 { byte >> 4 } else { byte & 15 }
+        }
+    }
+}
+
 /// Read-only view of the 8 MiB YGV608 graphics region.
 #[derive(Debug, Clone, Copy)]
 pub struct PatternRom<'a> {
     data: &'a [u8],
+    counts_4bpp: [u32; 4],
+    counts_8bpp: [u32; 2],
 }
 
 impl<'a> PatternRom<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        PatternRom { data }
+        PatternRom {
+            data,
+            counts_4bpp: std::array::from_fn(|i| (data.len() >> (5 + 2 * i)) as u32),
+            counts_8bpp: std::array::from_fn(|i| (data.len() >> (6 + 2 * i)) as u32),
+        }
     }
 
     pub fn data(&self) -> &'a [u8] {
@@ -59,14 +96,41 @@ impl<'a> PatternRom<'a> {
 
     /// Number of 4bpp patterns of the given size (MAME `gfx->elements()`).
     pub fn count_4bpp(&self, size: PatternSize) -> u32 {
-        let bits = self.data.len() * 8;
-        (bits / (size.pixels() * size.pixels() * 4)) as u32
+        self.counts_4bpp[size as usize]
     }
 
     /// Number of 8bpp patterns: 8x8 when `large` is false, else 16x16.
     pub fn count_8bpp(&self, large: bool) -> u32 {
-        let side = if large { 16 } else { 8 };
-        (self.data.len() / (side * side)) as u32
+        self.counts_8bpp[usize::from(large)]
+    }
+
+    pub(crate) fn row(&self, large: bool, eight_bpp: bool, code: u32, y: usize) -> PatternRow<'a> {
+        let shift = 3 + usize::from(large);
+        let bytes_shift = shift * 2 - usize::from(!eight_bpp);
+        let count = if eight_bpp {
+            self.count_8bpp(large)
+        } else {
+            self.count_4bpp(if large {
+                PatternSize::S16
+            } else {
+                PatternSize::S8
+            })
+        };
+        let base = if count == 0 {
+            0
+        } else {
+            ((wrap_code(code, count) as usize) << bytes_shift)
+                + if eight_bpp {
+                    (y >> 3) * 128 + (y & 7) * 8
+                } else {
+                    (y >> 3) * 64 + (y & 7) * 4
+                }
+        };
+        PatternRow {
+            data: if count == 0 { &[] } else { self.data },
+            base,
+            eight_bpp,
+        }
     }
 
     /// 4bpp pen (0..=15) at (x, y) of `code`, which is wrapped modulo the
@@ -78,7 +142,7 @@ impl<'a> PatternRom<'a> {
             return 0;
         }
         let side = size.pixels();
-        let base_bits = (code % count) as usize * side * side * 4;
+        let base_bits = wrap_code(code, count) as usize * side * side * 4;
         let bit = base_bits + offset_4bpp(x, y);
         let byte = self.data[bit >> 3];
         if bit & 4 == 0 { byte >> 4 } else { byte & 0x0f }
@@ -100,7 +164,7 @@ impl<'a> PatternRom<'a> {
         } else {
             (8, x + y * 8)
         };
-        self.data[(code % count) as usize * side * side + offset]
+        self.data[wrap_code(code, count) as usize * side * side + offset]
     }
 }
 

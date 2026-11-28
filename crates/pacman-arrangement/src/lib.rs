@@ -73,8 +73,6 @@ pub mod transformation;
 pub mod vdp;
 pub use boot::boot;
 
-use std::collections::BTreeMap;
-
 use ncv2_core::program::DataError;
 use ncv2_core::system::handlers::SystemTasks;
 use ncv2_core::system::{Machine, PartialTasks, Residue};
@@ -171,32 +169,48 @@ const MODULES: &[&[Native]] = &[
 ];
 
 /// The native task handlers.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Game {
     system: SystemTasks,
     program: Program,
-    handlers: BTreeMap<u32, Native>,
+    handlers: Box<[(u32, Native)]>,
 }
 
 impl Game {
     /// Game data from the user's ROM set (checked against the analysed
     /// program revision).
     pub fn new(roms: &RomSet) -> Result<Game, DataError> {
-        let mut handlers = BTreeMap::new();
-        for native in MODULES.iter().copied().flatten() {
-            let old = handlers.insert(native.address, *native);
-            assert!(old.is_none(), "handler {:#x} listed twice", native.address);
+        let mut handlers: Vec<_> = MODULES
+            .iter()
+            .copied()
+            .flatten()
+            .map(|native| (native.address, *native))
+            .collect();
+        handlers.sort_unstable_by_key(|&(address, _)| address);
+        for pair in handlers.windows(2) {
+            assert_ne!(
+                pair[0].0, pair[1].0,
+                "handler {:#x} listed twice",
+                pair[0].0
+            );
         }
         Ok(Game {
             system: SystemTasks::new(roms)?,
             program: Program::new(roms)?,
-            handlers,
+            handlers: handlers.into_boxed_slice(),
         })
+    }
+
+    fn lookup(&self, handler: u32) -> Option<&Native> {
+        self.handlers
+            .binary_search_by_key(&handler, |&(address, _)| address)
+            .ok()
+            .map(|index| &self.handlers[index].1)
     }
 
     /// Addresses of the handlers reconstructed natively.
     pub fn native_handlers(&self) -> impl Iterator<Item = u32> + '_ {
-        self.handlers.keys().copied()
+        self.handlers.iter().map(|&(address, _)| address)
     }
 }
 
@@ -211,7 +225,7 @@ const ORACLE_READERS: Residue = Residue {
 impl PartialTasks for Game {
     fn read_anywhere(&self) -> Residue {
         let mut mask = ORACLE_READERS;
-        for native in self.handlers.values() {
+        for native in self.handlers.iter().map(|(_, native)| native) {
             for (dst, src) in mask.d.iter_mut().zip(native.inherited.d) {
                 *dst |= src;
             }
@@ -223,7 +237,7 @@ impl PartialTasks for Game {
     }
 
     fn try_run(&mut self, machine: &mut Machine, handler: u32, task: u32) -> bool {
-        match self.handlers.get(&handler) {
+        match self.lookup(handler) {
             Some(native) => {
                 (native.run)(machine, &self.program, task);
                 true
@@ -237,8 +251,7 @@ impl PartialTasks for Game {
     }
 
     fn inherited(&self, handler: u32) -> Residue {
-        self.handlers
-            .get(&handler)
+        self.lookup(handler)
             .map_or(Residue::NONE, |native| native.inherited)
     }
 }

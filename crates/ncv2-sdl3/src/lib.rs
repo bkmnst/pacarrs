@@ -68,6 +68,11 @@ pub trait Game {
     /// Advance one frame and return its duration on the emulated board.
     fn step(&mut self, inputs: CabinetInputs) -> Result<std::time::Duration>;
     fn render(&mut self, pixels: &mut [u32]);
+    /// Optional speculative presentation; ordinary games retain their renderer.
+    fn render_with_lookahead(&mut self, pixels: &mut [u32], _run_ahead: bool) -> Result<()> {
+        self.render(pixels);
+        Ok(())
+    }
     fn drain_audio(&mut self) -> Vec<[i16; 2]>;
     /// Native live games can transfer a booted H8/C352 to the device. Replays
     /// and hybrid dispatchers keep the deterministic queued path by default.
@@ -76,14 +81,19 @@ pub trait Game {
     }
 }
 
-fn render_locked(game: &mut impl Game, bytes: &mut [u8], pitch: usize) -> Result<()> {
+fn render_locked(
+    game: &mut impl Game,
+    bytes: &mut [u8],
+    pitch: usize,
+    run_ahead: bool,
+) -> Result<()> {
     ensure!(
         pitch >= 288 * 4 && pitch % 4 == 0,
         "unsupported SDL texture pitch {pitch}"
     );
     let pixels: &mut [u32] = bytemuck::try_cast_slice_mut(bytes).map_err(|e| anyhow!("{e}"))?;
     ensure!(pixels.len() >= (pitch / 4) * 224, "short SDL texture lock");
-    game.render(&mut pixels[..288 * 224]);
+    game.render_with_lookahead(&mut pixels[..288 * 224], run_ahead)?;
     // GPU staging textures may pad rows. Expand backwards inside the
     // locked texture so no intermediate frame allocation is needed.
     if pitch != 288 * 4 {
@@ -122,6 +132,7 @@ pub struct Settings {
     pub scanlines: f32,
     pub fullscreen: bool,
     pub vsync: bool,
+    pub run_ahead: bool,
     pub stick_mode: ncv2_input::StickMode,
     pub stick_deadzone: f32,
 }
@@ -136,6 +147,7 @@ impl Default for Settings {
             scanlines: 0.0,
             fullscreen: false,
             vsync: !cfg!(target_os = "macos"),
+            run_ahead: false,
             stick_mode: ncv2_input::StickMode::FourWay,
             stick_deadzone: 0.35,
         }
@@ -407,7 +419,7 @@ pub fn run(
                         .duration_since(std::time::UNIX_EPOCH)?
                         .as_millis();
                     let mut pixels = vec![0; 288 * 224];
-                    game.render(&mut pixels);
+                    game.render_with_lookahead(&mut pixels, settings.run_ahead)?;
                     let native = ncv2_graphics::Frame {
                         width: 288,
                         height: 224,
@@ -578,7 +590,9 @@ pub fn run(
             } else {
                 texture_index
             };
-            textures[next].with_lock(None, |bytes, pitch| render_locked(game, bytes, pitch))??;
+            textures[next].with_lock(None, |bytes, pitch| {
+                render_locked(game, bytes, pitch, settings.run_ahead)
+            })??;
             texture_index = next;
             texture_ready = true;
         }
@@ -692,6 +706,7 @@ mod tests {
                 &mut Pattern,
                 bytemuck::cast_slice_mut(&mut pixels),
                 stride * 4,
+                false,
             )
             .unwrap();
             for y in 0..224 {

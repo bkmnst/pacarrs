@@ -25,6 +25,8 @@ pub struct Settings {
     /// Initial window size as a multiple of the 224x288 display.
     pub window_scale: u32,
     pub audio: bool,
+    /// Present one speculative frame ahead; headless runs always disable it.
+    pub run_ahead: bool,
     pub bindings: Bindings,
     /// Operator free-play option applied when a game window opens.
     pub free_play: bool,
@@ -46,6 +48,7 @@ impl Default for Settings {
             integer_scaling: true,
             window_scale: 3,
             audio: true,
+            run_ahead: false,
             bindings: Bindings::default(),
             free_play: true,
         }
@@ -146,6 +149,7 @@ mod tests {
         let settings = Settings {
             fullscreen: true,
             window_scale: 2,
+            run_ahead: true,
             ..Default::default()
         };
         settings.save(&path).unwrap();
@@ -153,6 +157,7 @@ mod tests {
         std::fs::write(&path, "fullscreen = true\n").unwrap();
         let (partial, _) = Settings::load(&path);
         assert!(partial.fullscreen && partial.integer_scaling);
+        assert!(!partial.run_ahead);
         std::fs::write(&path, "fullscreen = [").unwrap();
         assert_eq!(Settings::load(&path), (Settings::default(), false));
         std::fs::remove_file(&path).unwrap();

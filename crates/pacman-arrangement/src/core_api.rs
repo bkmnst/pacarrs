@@ -101,6 +101,35 @@ impl PacmanArrangementCore {
         render_native_into(&state, &roms.graphics, &mut self.scratch, format, dst);
     }
 
+    /// Present one future frame using the most recently supplied inputs.
+    /// Speculation owns its board, dispatcher and input edges, and has no
+    /// connection to either synchronous sound or the live audio callback.
+    pub fn render_native_with_lookahead(
+        &mut self,
+        roms: &RomSet,
+        format: PixelFormat,
+        dst: &mut [u32],
+        run_ahead: bool,
+    ) -> Result<(), CoreError> {
+        if !run_ahead || self.machine.halt.is_some() {
+            self.render_native(roms, format, dst);
+            return Ok(());
+        }
+        let mut machine = Machine {
+            sound: None,
+            realtime_sound: None,
+            ..self.machine.clone()
+        };
+        let mut game = Complete(self.game.0.clone());
+        let mut mailbox = self.mailbox.clone();
+        frame::run(&mut machine, &mut game, &mut mailbox)
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        crate::boot::resume_attract(&mut machine, roms)?;
+        let state = machine.vdp.display_state(machine.gfx_bank);
+        render_native_into(&state, &roms.graphics, &mut self.scratch, format, dst);
+        Ok(())
+    }
+
     pub fn drain_audio(&mut self) -> Vec<[i16; 2]> {
         self.machine.drain_audio()
     }
@@ -112,5 +141,82 @@ impl PacmanArrangementCore {
     }
     pub fn machine_mut(&mut self) -> &mut Machine {
         &mut self.machine
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ncv2_input::Action;
+
+    #[test]
+    fn lookahead_cannot_publish_realtime_sound_commands() {
+        let Some(roms) = ncv2_testkit::roms() else {
+            return;
+        };
+        let mut normal = PacmanArrangementCore::new(&roms, None, None).unwrap();
+        let mut ahead = PacmanArrangementCore::new(&roms, None, None).unwrap();
+        let mut normal_audio = normal.take_realtime_audio(48000.0).unwrap();
+        let mut ahead_audio = ahead.take_realtime_audio(48000.0).unwrap();
+        let mut pixels = vec![0; 288 * 224];
+        let mut expected = [0; 1600];
+        let mut actual = [0; 1600];
+        for _ in 0..30 {
+            normal.step(CabinetInputs::default(), &roms).unwrap();
+            ahead.step(CabinetInputs::default(), &roms).unwrap();
+            ahead
+                .render_native_with_lookahead(&roms, PixelFormat::Argb8888, &mut pixels, true)
+                .unwrap();
+            normal_audio.fill_interleaved(&mut expected);
+            ahead_audio.fill_interleaved(&mut actual);
+            assert_eq!(actual, expected);
+            assert_eq!(ahead.machine.ram, normal.machine.ram);
+        }
+    }
+
+    #[test]
+    fn lookahead_is_one_frame_and_does_not_change_committed_state() {
+        let Some(roms) = ncv2_testkit::roms() else {
+            return;
+        };
+        let mut normal = PacmanArrangementCore::new(&roms, None, None).unwrap();
+        let mut ahead = PacmanArrangementCore::new(&roms, None, None).unwrap();
+        let mut actual = vec![0; 288 * 224];
+        let mut expected = actual.clone();
+        let mut changed = false;
+        for at in 0..180 {
+            let mut inputs = CabinetInputs::default();
+            inputs.set(Action::Coin1, (10..13).contains(&at));
+            inputs.set(Action::P1Start, (20..23).contains(&at));
+            normal.step(inputs, &roms).unwrap();
+            ahead.step(inputs, &roms).unwrap();
+            let sound = ahead.machine.sound.clone().unwrap();
+            ahead
+                .render_native_with_lookahead(&roms, PixelFormat::Argb8888, &mut actual, true)
+                .unwrap();
+            assert!(std::sync::Arc::ptr_eq(
+                &sound,
+                ahead.machine.sound.as_ref().unwrap()
+            ));
+            assert_eq!(ahead.machine.ram, normal.machine.ram);
+            assert_eq!(ahead.machine.vdp, normal.machine.vdp);
+            assert_eq!(ahead.machine.eeprom, normal.machine.eeprom);
+            assert_eq!(ahead.machine.residue, normal.machine.residue);
+            assert_eq!(ahead.machine.halt, normal.machine.halt);
+            assert_eq!(ahead.drain_audio(), normal.drain_audio());
+            let mut future =
+                PacmanArrangementCore::from_machine(normal.machine.clone(), &roms).unwrap();
+            future.machine.sound = None;
+            future.mailbox = normal.mailbox.clone();
+            future.step(inputs, &roms).unwrap();
+            future.render_native(&roms, PixelFormat::Argb8888, &mut expected);
+            assert_eq!(actual, expected, "frame {at}");
+            normal.render_native(&roms, PixelFormat::Argb8888, &mut expected);
+            changed |= actual != expected;
+        }
+        assert!(
+            changed,
+            "fixture must distinguish present and future frames"
+        );
     }
 }

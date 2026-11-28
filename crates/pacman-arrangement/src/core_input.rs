@@ -22,7 +22,7 @@ impl From<CabinetInputs> for Controls {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct InputMailbox {
     pub controls: Controls,
     previous_coins: u8,

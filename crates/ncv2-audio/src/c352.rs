@@ -261,8 +261,17 @@ impl C352 {
     /// Produce one output sample at the chip rate: `[front L, front R,
     /// rear L, rear R]`.  `rom` must be a power-of-two-sized sample ROM.
     pub fn tick(&mut self, rom: &[u8]) -> [i16; 4] {
+        self.tick_channels::<4>(rom)
+    }
+
+    /// Produce only the front stereo mix; all voice state still advances.
+    pub fn tick_front(&mut self, rom: &[u8]) -> [i16; 2] {
+        self.tick_channels::<2>(rom)
+    }
+
+    fn tick_channels<const N: usize>(&mut self, rom: &[u8]) -> [i16; N] {
         debug_assert!(rom.is_empty() || rom.len().is_power_of_two());
-        let mut out = [0i32; 4];
+        let mut out = [0i32; N];
         for v in &mut self.voices {
             if v.flags & BUSY == 0 {
                 continue;
@@ -277,10 +286,13 @@ impl C352 {
             let s = i32::from(s);
             let signed = |flag: u16| if v.flags & flag != 0 { -s } else { s };
             out[0] += (signed(PHASEFL) * i32::from(v.curr_vol[0])) >> 8;
-            out[2] += (signed(PHASERL) * i32::from(v.curr_vol[2])) >> 8;
+
             // MAME applies PHASEFR to both right outputs.
             out[1] += (signed(PHASEFR) * i32::from(v.curr_vol[1])) >> 8;
-            out[3] += (signed(PHASEFR) * i32::from(v.curr_vol[3])) >> 8;
+            if N == 4 {
+                out[2] += (signed(PHASERL) * i32::from(v.curr_vol[2])) >> 8;
+                out[3] += (signed(PHASEFR) * i32::from(v.curr_vol[3])) >> 8;
+            }
         }
         out.map(|o| (o >> 3) as i16)
     }
@@ -289,6 +301,39 @@ impl C352 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn front_mix_matches_four_channels_and_voice_state() {
+        let rom: Vec<u8> = (0..1 << 16).map(|i| (i * 73 + 19) as u8).collect();
+        let mut full = C352::new();
+        for voice in 0..32 {
+            full.write(voice * 8 + 1, (voice * 1801) as u16);
+            full.write(voice * 8 + 7, 5);
+            let flags = [
+                LOOP,
+                LOOP | REVERSE,
+                NOISE,
+                MULAW,
+                FILTER,
+                PHASEFL | PHASEFR | PHASERL,
+            ][voice as usize % 6];
+            keyon(
+                &mut full,
+                voice,
+                flags,
+                4,
+                127,
+                (2000 + voice * 2000) as u16,
+            );
+        }
+        let mut front = full.clone();
+        for at in 0..4096 {
+            let out = full.tick(&rom);
+            assert_eq!(front.tick_front(&rom), [out[0], out[1]], "sample {at}");
+            assert_eq!(front.voices, full.voices);
+            assert_eq!(front.random, full.random);
+        }
+    }
 
     #[test]
     fn mulaw_table_shape() {

@@ -20,6 +20,11 @@ The output size follows the VDP display state (normally 288×224).
 XRGB8888 and ARGB8888 use one u32 per pixel; RGB565 also uses one u32 per
 pixel with the packed value in the low 16 bits. Scratch and warning storage
 are reused. Legacy allocating render functions retain their previous output.
+`render_native_with_lookahead(..., true)` runs one speculative frame with the
+last supplied inputs. It clones board, dispatcher and input edge state, detaches
+both sound endpoints, renders the future frame and discards the copy. Errors
+propagate to the host. Committed stepping, audio, EEPROM and replay recording
+continue once per real frame. A halted board renders its current state.
 
 The legacy desktop remains the default. Select SDL3 without the legacy
 window and device backends:
@@ -49,10 +54,15 @@ aspect_mode = "crt_3_4" # or "pixel_7_9"
 scaling = "integer"    # or "smooth"
 rotation = 90          # 0, 90, 180, 270
 scanlines = 0.0        # 0..1
+run_ahead = false     # optional one-frame speculative presentation
 # bezel_path = "/path/to/overlay.png"
 stick_mode = "4way"    # or "8way"
 stick_deadzone = 0.35
 ```
+
+Run-Ahead applies to both window frontends and costs an extra native frame
+step per presentation. Headless rendering always disables it, even when the
+settings file enables it.
 
 The window requests HiDPI on all platforms. Viewport and overlay geometry use
 physical renderer output pixels in windowed and fullscreen modes.

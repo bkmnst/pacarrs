@@ -202,9 +202,86 @@ impl Renderer<'_> {
         }
     }
 
-    /// Draw one plane into `work` (palette indices); pixels whose raw pen
-    /// equals `transparent_pen` are left untouched.
-    fn draw_plane(&self, plane: usize, work: &mut Frame<u8>, transparent_pen: Option<u8>) {
+    /// Draw a plane, mapping its transparent raw pen to index zero.
+    /// When compositing directly, transparent layers preserve the destination
+    /// at index zero, matching the cleared work buffer followed by `copy`.
+    fn draw_plane(
+        &self,
+        plane: usize,
+        work: &mut Frame<u8>,
+        transparent_pen: Option<u8>,
+        transparent: bool,
+    ) {
+        let s = self.s;
+        let tile = if self.large { 16 } else { 8 };
+        let (page_x, page_y) = s.page_dims();
+        let (map_w, map_h) = (page_x * tile, page_y * tile);
+        let scroll = &s.scroll[plane];
+        let word =
+            |offset: usize| usize::from(scroll[offset]) + (usize::from(scroll[offset + 1]) << 8);
+
+        // Per-source-column vertical scroll and per-source-row horizontal
+        // scroll, as configured by MAME (one of the two is a single value).
+        let column_mode = s.h_div_size == 0;
+        let mut col_scroll = [0usize; 64];
+        let mut row_scroll = [0usize; 64];
+        if column_mode {
+            for (c, value) in col_scroll.iter_mut().enumerate().take(page_x) {
+                *value = word(self.col_division(c)) & (map_h - 1);
+            }
+            row_scroll[0] = word(0x80) & (map_w - 1);
+        } else {
+            col_scroll[0] = word(0) & (map_h - 1);
+            for (r, value) in row_scroll.iter_mut().enumerate().take(page_y) {
+                *value = word(0x80 + self.row_division(r)) & (map_w - 1);
+            }
+        }
+
+        let shift = if self.large { 4 } else { 3 };
+        for y in 0..work.height {
+            let mut x = 0;
+            while x < work.width {
+                let (src_x, src_y) = if column_mode {
+                    let src_x = (x + row_scroll[0]) & (map_w - 1);
+                    (src_x, (y + col_scroll[src_x >> shift]) & (map_h - 1))
+                } else {
+                    let src_y = (y + col_scroll[0]) & (map_h - 1);
+                    ((x + row_scroll[src_y >> shift]) & (map_w - 1), src_y)
+                };
+                let info = self.tile_info(plane, src_x >> shift, src_y >> shift);
+                let tx = src_x & (tile - 1);
+                let ty = src_y & (tile - 1);
+                let ty = if info.flip_y { tile - 1 - ty } else { ty };
+                let row = self.rom.row(self.large, info.eight_bpp, info.code, ty);
+                let run = (tile - tx).min(work.width - x);
+                let dest = &mut work.pixels[y * work.width + x..y * work.width + x + run];
+                for (offset, dest) in dest.iter_mut().enumerate() {
+                    let px = tx + offset;
+                    let px = if info.flip_x { tile - 1 - px } else { px };
+                    let pen = row.pen(px);
+                    let index = if transparent_pen == Some(pen) {
+                        0
+                    } else if info.eight_bpp {
+                        pen
+                    } else {
+                        info.colour * 16 + pen
+                    };
+                    if !transparent || index != 0 {
+                        *dest = index;
+                    }
+                }
+                x += run;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn draw_plane_reference(
+        &self,
+        plane: usize,
+        work: &mut Frame<u8>,
+        transparent_pen: Option<u8>,
+    ) {
         let s = self.s;
         let tile = if self.large { 16 } else { 8 };
         let (page_x, page_y) = s.page_dims();
@@ -469,25 +546,44 @@ pub fn render_indexed_into<'a>(
         pixels: std::mem::take(&mut scratch.work),
     };
     work.pixels.resize(w * h, 0);
-    work.pixels.fill(0);
-
     if !state.mode.is_one_plane() {
-        if state.display_enable {
-            r.draw_plane(1, &mut work, None);
+        if state.mosaic_b == 0 {
+            if state.display_enable {
+                r.draw_plane(1, &mut out, None, state.plane_b_transparent);
+            } else if !state.plane_b_transparent {
+                out.pixels.fill(0);
+            }
+        } else {
+            work.pixels.fill(0);
+            if state.display_enable {
+                r.draw_plane(1, &mut work, None, false);
+            }
+            mosaic(&mut work, state.mosaic_b);
+            copy(&mut out, &work, state.plane_b_transparent);
         }
-        mosaic(&mut work, state.mosaic_b);
-        copy(&mut out, &work, state.plane_b_transparent);
     }
-
-    work.pixels.fill(0);
     if state.priority.sprites_below_a() {
         r.draw_sprites(&mut out);
     }
-    if state.display_enable {
-        r.draw_plane(0, &mut work, Some(state.border_colour));
+    if state.mosaic_a == 0 {
+        if state.display_enable {
+            r.draw_plane(
+                0,
+                &mut out,
+                Some(state.border_colour),
+                state.plane_a_transparent,
+            );
+        } else if !state.plane_a_transparent {
+            out.pixels.fill(0);
+        }
+    } else {
+        work.pixels.fill(0);
+        if state.display_enable {
+            r.draw_plane(0, &mut work, Some(state.border_colour), false);
+        }
+        mosaic(&mut work, state.mosaic_a);
+        copy(&mut out, &work, state.plane_a_transparent);
     }
-    mosaic(&mut work, state.mosaic_a);
-    copy(&mut out, &work, state.plane_a_transparent);
     if !state.priority.sprites_below_a() {
         r.draw_sprites(&mut out);
     }
@@ -545,6 +641,75 @@ pub fn render_screen(state: &Ygv608State, graphics: &[u8]) -> (Frame<u32>, Vec<R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_runs_and_direct_composition_match_pixel_reference() {
+        let mut seed = 123u32;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        };
+        for case in 0..256 {
+            // Include empty and non-power-of-two synthetic pattern regions.
+            let len = [0, 256 * 3, 4096][case % 3];
+            let graphics: Vec<u8> = (0..len).map(|_| random()).collect();
+            let mut state = Ygv608State {
+                width: 73,
+                height: 35,
+                display_enable: case % 17 != 0,
+                mode: PlaneMode::from_bits((case / 2) as u8),
+                pattern_size: (case & 1) as u8,
+                pattern_flip: true,
+                page_size_32x64: case & 8 != 0,
+                h_div_size: if case & 16 != 0 { 1 } else { 0 },
+                v_div_size: if case & 32 != 0 { 4 } else { 0 },
+                plane_a_transparent: case & 64 != 0,
+                plane_b_transparent: case & 128 != 0,
+                mosaic_a: if case % 3 == 0 { 2 } else { 0 },
+                mosaic_b: if case % 5 == 0 { 1 } else { 0 },
+                border_colour: (case % 17) as u8,
+                gfx_bank: (case & 3) as u8,
+                ..Default::default()
+            };
+            for name in &mut state.pattern_names {
+                *name = random();
+            }
+            for scroll in &mut state.scroll {
+                for byte in scroll {
+                    *byte = random();
+                }
+            }
+            let renderer = Renderer {
+                s: &state,
+                rom: PatternRom::new(&graphics),
+                large: state.pattern_size != 0,
+            };
+            let mut expected = Frame::filled(state.width, state.height, state.border_colour);
+            let mut work = Frame::filled(state.width, state.height, 0);
+            if !state.mode.is_one_plane() {
+                if state.display_enable {
+                    renderer.draw_plane_reference(1, &mut work, None);
+                }
+                mosaic(&mut work, state.mosaic_b);
+                copy(&mut expected, &work, state.plane_b_transparent);
+            }
+            work.pixels.fill(0);
+            if state.priority.sprites_below_a() {
+                renderer.draw_sprites(&mut expected);
+            }
+            if state.display_enable {
+                renderer.draw_plane_reference(0, &mut work, Some(state.border_colour));
+            }
+            mosaic(&mut work, state.mosaic_a);
+            copy(&mut expected, &work, state.plane_a_transparent);
+            if !state.priority.sprites_below_a() {
+                renderer.draw_sprites(&mut expected);
+            }
+            assert_eq!(render_indexed(&state, &graphics).0, expected, "case {case}");
+        }
+    }
 
     #[test]
     fn native_conversion_matches_rotated_screen_and_reuses_storage() {
