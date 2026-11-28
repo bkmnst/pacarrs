@@ -49,7 +49,7 @@ fn navigation_edges_repeat_back_and_opening_key() {
     assert!(menu.update(down, Duration::from_secs(20)).is_empty());
     menu.open(MenuInputs::default());
     press(&mut menu, "ArrowUp");
-    assert_eq!(menu.selected(), 5);
+    assert_eq!(menu.selected(), 6);
     assert_eq!(press(&mut menu, "Enter"), vec![OsdAction::Quit]);
     menu.open(MenuInputs::default());
     press(&mut menu, "ArrowDown");
@@ -59,7 +59,7 @@ fn navigation_edges_repeat_back_and_opening_key() {
 #[test]
 fn every_video_audio_setting_and_jukebox() {
     let mut menu = OsdMenu::default();
-    for (index, setting) in Setting::ALL.iter().take(7).copied().enumerate() {
+    for (index, setting) in Setting::ALL.iter().take(6).copied().enumerate() {
         page(&mut menu, 2, MenuPage::Video);
         for _ in 0..index {
             press(&mut menu, "ArrowDown");
@@ -385,5 +385,47 @@ fn local_rom_font_and_operator_menu() {
             change.apply(&mut image).unwrap();
         }
         press(&mut menu, "ArrowDown");
+    }
+}
+
+#[test]
+fn practice_is_opt_in_and_stage_actions_are_explicit() {
+    let mut menu = OsdMenu::default();
+    page(&mut menu, 5, MenuPage::Enhancements);
+    assert_eq!(menu.settings.get(Setting::WorldSelect), 0);
+    for _ in 0..4 {
+        press(&mut menu, "ArrowDown");
+    }
+    assert!(press(&mut menu, "Enter").is_empty());
+    assert_eq!(menu.page(), MenuPage::Enhancements);
+    press(&mut menu, "ArrowUp");
+    assert_eq!(
+        press(&mut menu, "ArrowRight"),
+        vec![OsdAction::SettingChanged {
+            setting: Setting::WorldSelect,
+            value: 1
+        }]
+    );
+    press(&mut menu, "ArrowDown");
+    press(&mut menu, "Enter");
+    assert_eq!(menu.page(), MenuPage::StageSelect);
+    for (index, stage) in [1, 3, 7, 11, 15, 19, 23].into_iter().enumerate() {
+        menu.open(MenuInputs::default());
+        for _ in 0..5 {
+            press(&mut menu, "ArrowDown");
+        }
+        press(&mut menu, "Enter");
+        for _ in 0..4 {
+            press(&mut menu, "ArrowDown");
+        }
+        press(&mut menu, "Enter");
+        for _ in 0..index {
+            press(&mut menu, "ArrowDown");
+        }
+        assert_eq!(
+            press(&mut menu, "Enter"),
+            vec![OsdAction::SelectStage(stage)]
+        );
+        assert!(!menu.is_open());
     }
 }

@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "ncv2-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ncv2-h8-oracle",
  "ncv2-rom",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "ncv2-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "ncv2-audio",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "ncv2-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "ncv2-graphics"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ncv2-rom",
  "png",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "ncv2-h8-oracle"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cc",
  "ncv2-audio",
@@ -925,7 +925,7 @@ dependencies = [
 
 [[package]]
 name = "ncv2-input"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "toml",
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "ncv2-oracle"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "m68k",
  "ncv2-graphics",
@@ -942,7 +942,7 @@ dependencies = [
 
 [[package]]
 name = "ncv2-osd"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ncv2-graphics",
  "ncv2-input",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "ncv2-rom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
@@ -961,13 +961,14 @@ dependencies = [
 
 [[package]]
 name = "ncv2-sdl3"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
  "ncv2-audio",
  "ncv2-graphics",
  "ncv2-input",
+ "ncv2-osd",
  "ncv2-rom",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -977,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "ncv2-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ncv2-core",
  "ncv2-graphics",
@@ -987,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "ncv2-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ncv2-graphics",
@@ -1440,7 +1441,7 @@ dependencies = [
 
 [[package]]
 name = "pacman-arrangement"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -1450,6 +1451,7 @@ dependencies = [
  "ncv2-graphics",
  "ncv2-input",
  "ncv2-oracle",
+ "ncv2-osd",
  "ncv2-rom",
  "ncv2-sdl3",
  "ncv2-testkit",

@@ -29,6 +29,12 @@ pub struct Settings {
     /// Present one speculative frame ahead; headless runs always disable it.
     pub run_ahead: bool,
     pub bindings: Bindings,
+    pub fix_ghost_names: bool,
+    pub skip_intro: bool,
+    pub world_select: bool,
+    pub rumble: bool,
+    pub volume: u16,
+    pub muted: bool,
     /// Operator free-play option applied when a game window opens.
     pub free_play: bool,
 }
@@ -52,6 +58,12 @@ impl Default for Settings {
             audio_pitch: ncv2_audio::AudioPitch::Arcade,
             run_ahead: false,
             bindings: Bindings::default(),
+            fix_ghost_names: false,
+            skip_intro: false,
+            world_select: false,
+            rumble: true,
+            volume: 100,
+            muted: false,
             free_play: true,
         }
     }
@@ -107,6 +119,24 @@ fn data_directory(executable: &Path) -> Option<&Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enhancements_are_opt_in_in_old_settings() {
+        let settings: Settings = toml::from_str("").unwrap();
+        assert!(!settings.fix_ghost_names && !settings.skip_intro && !settings.world_select);
+        assert!(settings.rumble);
+        let configured = Settings {
+            fix_ghost_names: true,
+            skip_intro: true,
+            world_select: true,
+            rumble: false,
+            ..settings
+        };
+        assert_eq!(
+            toml::from_str::<Settings>(&toml::to_string(&configured).unwrap()).unwrap(),
+            configured
+        );
+    }
 
     #[test]
     fn audio_pitch_defaults_and_round_trips() {

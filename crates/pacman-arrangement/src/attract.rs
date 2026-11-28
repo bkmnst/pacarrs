@@ -93,6 +93,11 @@ pub fn clear(m: &mut Machine, _: &Program, t: u32) {
 }
 /// Routine 0x85a8e and inline continuations through 0x86962: build the title.
 pub fn start(m: &mut Machine, p: &Program, t: u32) {
+    start_with_names(m, p, t, false);
+}
+
+/// Optional host presentation policy for routine 0x85a8e.
+pub(crate) fn start_with_names(m: &mut Machine, p: &Program, t: u32, fix_names: bool) {
     m.ram.set_w(0x407010, 0x1948);
     m.ram.set_w(crate::root::vars::PHASE, 0xfffe);
     m.ram.set_w(global(132), 0);
@@ -167,7 +172,32 @@ pub fn start(m: &mut Machine, p: &Program, t: u32) {
         (0x8651e, 20),
         (0x86568, 22),
     ] {
-        text(m, p, source, x, 89);
+        if fix_names && matches!(source, 0x86440 | 0x8651e) {
+            crate::vdp::set(m, 1, x);
+            crate::vdp::set(m, 0, 89);
+            let other = if source == 0x86440 { 0x8651e } else { 0x86440 };
+            // Both labels have the same width; preserve nicknames and swap
+            // only the quoted proper name from the loaded ROM.
+            let bytes: Vec<_> = (source..)
+                .map(|a| p.b(a))
+                .take_while(|&b| b != crate::vdp::END)
+                .collect();
+            let name: Vec<_> = (other..)
+                .map(|a| p.b(a))
+                .take_while(|&b| b != crate::vdp::END)
+                .collect();
+            let prefix = bytes
+                .iter()
+                .position(|&b| b == 0x25)
+                .expect("quoted ROM name");
+            let start = name
+                .iter()
+                .position(|&b| b == 0x25)
+                .expect("quoted ROM name");
+            crate::vdp::write_tiles_up(m, bytes[..prefix].iter().chain(&name[start..]).copied());
+        } else {
+            text(m, p, source, x, 89);
+        }
     }
     for (i, (colour, code, variant, frame, name)) in [
         (6, 100, 1, 8, 0x865ee),

@@ -125,12 +125,15 @@ pub struct Session {
     title: &'static str,
     options: Options,
     settings: Settings,
-    #[cfg(not(feature = "sdl3"))]
     writable_settings: Option<PathBuf>,
     #[cfg(feature = "sdl3")]
     data_directory: PathBuf,
     core: PacmanArrangementCore,
     frames: u64,
+    program: pacman_arrangement::program::Program,
+    enhancements: pacman_arrangement::enhancements::Enhancements,
+    live_enhancements: bool,
+    practice: bool,
     committed_eeprom: Eeprom,
     recording: Option<fs::File>,
     crash_inputs: Vec<Controls>,
@@ -158,6 +161,7 @@ impl Session {
         if let Some(frames) = self.options.frames {
             return self.run_headless(tasks, roms, frames);
         }
+        self.live_enhancements = _realtime;
         #[cfg(feature = "sdl3")]
         {
             struct Adapter<'a> {
@@ -167,6 +171,103 @@ impl Session {
                 realtime: bool,
             }
             impl ncv2_sdl3::Game for Adapter<'_> {
+                fn osd_font(&self) -> ncv2_osd::RomFont {
+                    ncv2_osd::RomFont::new(self.roms)
+                }
+                fn osd_menu(&self) -> ncv2_osd::OsdMenu {
+                    use ncv2_osd::Setting::*;
+                    let s = &self.session.settings;
+                    let mut values = ncv2_osd::Settings::default();
+                    for (setting, value) in [
+                        (Aspect, u16::from(s.aspect_mode == "pixel_7_9")),
+                        (Scaling, u16::from(s.scaling == "smooth")),
+                        (Rotation, s.rotation / 90),
+                        (Scanlines, (s.scanlines * 100.0) as u16),
+                        (VSync, u16::from(s.vsync)),
+                        (RunAhead, u16::from(s.run_ahead)),
+                        (Volume, s.volume),
+                        (Mute, u16::from(s.muted)),
+                        (
+                            Pitch,
+                            u16::from(s.audio_pitch == ncv2_audio::AudioPitch::ConsoleGba),
+                        ),
+                        (FixGhostNames, u16::from(s.fix_ghost_names)),
+                        (SkipIntro, u16::from(s.skip_intro)),
+                        (Rumble, u16::from(s.rumble)),
+                        (WorldSelect, u16::from(s.world_select)),
+                    ] {
+                        values.set(setting, value);
+                    }
+                    let mut menu = ncv2_osd::OsdMenu::new(values);
+                    menu.set_track_count(677);
+                    if let Ok(dips) = ncv2_osd::DipOptions::pacman_arrangement(self.roms) {
+                        menu.set_dips(dips, self.session.core.eeprom());
+                    }
+                    menu
+                }
+                fn osd_action(&mut self, action: &ncv2_osd::OsdAction) -> Result<()> {
+                    use ncv2_osd::{OsdAction, Setting};
+                    match *action {
+                        OsdAction::Restart => self.session.restart(self.roms)?,
+                        OsdAction::SelectStage(stage)
+                            if self.realtime && self.session.settings.world_select =>
+                        {
+                            ensure!(
+                                matches!(stage, 1 | 3 | 7 | 11 | 15 | 19 | 23),
+                                "invalid practice stage"
+                            );
+                            self.session.practice = true;
+                            self.session.restart(self.roms)?;
+                            self.session.enhancements.stage = Some(stage);
+                        }
+                        OsdAction::EepromChanged(change) => {
+                            change
+                                .apply(self.session.core.machine_mut().eeprom.as_mut())
+                                .map_err(|e| anyhow!("invalid DIP: {e:?}"))?;
+                            self.session.restart(self.roms)?;
+                        }
+                        OsdAction::SettingChanged { setting, value } => {
+                            let s = &mut self.session.settings;
+                            match setting {
+                                Setting::Aspect => {
+                                    s.aspect_mode =
+                                        if value == 0 { "crt_3_4" } else { "pixel_7_9" }.into()
+                                }
+                                Setting::Scaling => {
+                                    s.scaling = if value == 0 { "integer" } else { "smooth" }.into()
+                                }
+                                Setting::Rotation => s.rotation = value * 90,
+                                Setting::Scanlines => s.scanlines = f32::from(value) / 100.0,
+                                Setting::VSync => s.vsync = value != 0,
+                                Setting::RunAhead => s.run_ahead = value != 0,
+                                Setting::Volume => s.volume = value,
+                                Setting::Mute => s.muted = value != 0,
+                                Setting::Pitch => {
+                                    s.audio_pitch = if value == 0 {
+                                        ncv2_audio::AudioPitch::Arcade
+                                    } else {
+                                        ncv2_audio::AudioPitch::ConsoleGba
+                                    }
+                                }
+                                Setting::FixGhostNames => s.fix_ghost_names = value != 0,
+                                Setting::SkipIntro => s.skip_intro = value != 0,
+                                Setting::Rumble => s.rumble = value != 0,
+                                Setting::WorldSelect => s.world_select = value != 0,
+                                _ => {}
+                            }
+                            if let Some(path) = &self.session.writable_settings {
+                                s.save(path)?;
+                            }
+                        }
+                        _ => {}
+                    }
+                    Ok(())
+                }
+                fn rumble(&mut self) -> bool {
+                    std::mem::take(&mut self.session.enhancements.haptic)
+                        && self.session.settings.rumble
+                }
+
                 fn step(
                     &mut self,
                     inputs: ncv2_input::CabinetInputs,
@@ -198,11 +299,16 @@ impl Session {
                     pixels: &mut [u32],
                     run_ahead: bool,
                 ) -> Result<()> {
-                    self.session.core.render_native_with_lookahead(
+                    self.session.core.render_native_with_policy(
                         self.roms,
                         ncv2_graphics::PixelFormat::Argb8888,
                         pixels,
                         run_ahead,
+                        if self.realtime {
+                            Some(&self.session.enhancements)
+                        } else {
+                            None
+                        },
                     )
                 }
                 fn drain_audio(&mut self) -> Vec<[i16; 2]> {
@@ -212,6 +318,7 @@ impl Session {
             let title = self.title;
             let enabled = self.settings.audio && !self.options.no_audio;
             let settings = ncv2_sdl3::Settings {
+                bindings: self.settings.bindings.clone(),
                 screenshots: self.data_directory.join("screenshots"),
                 bezel_path: self.settings.bezel_path.as_ref().map(|path| {
                     if path.is_absolute() {
@@ -288,6 +395,20 @@ impl Session {
         }
     }
 
+    #[cfg(feature = "sdl3")]
+    fn restart(&mut self, roms: &RomSet) -> Result<()> {
+        let image = *self.core.eeprom();
+        self.core = PacmanArrangementCore::new(roms, Some(&image), None)?;
+        self.core
+            .machine_mut()
+            .set_audio_pitch(self.settings.audio_pitch);
+        self.enhancements.stage = None;
+        if !self.practice {
+            self.committed_eeprom = *self.core.eeprom();
+        }
+        Ok(())
+    }
+
     fn step(&mut self, tasks: &mut dyn Tasks, inputs: Controls, roms: &RomSet) -> Result<u64> {
         if self.options.frames.is_none() {
             self.crash_inputs.push(inputs);
@@ -306,7 +427,27 @@ impl Session {
         }
         FRAME.store(self.frames + 1, std::sync::atomic::Ordering::Relaxed);
         let step = panic::catch_unwind(AssertUnwindSafe(|| {
-            self.core.step_with_tasks(tasks, inputs, roms)
+            if self.live_enhancements {
+                self.enhancements.fix_ghost_names = self.settings.fix_ghost_names;
+                self.enhancements.skip_intro =
+                    self.settings.skip_intro || self.enhancements.stage.is_some();
+                let mut enhanced = pacman_arrangement::enhancements::EnhancedTasks {
+                    tasks,
+                    options: &mut self.enhancements,
+                    program: &self.program,
+                };
+                let mut controls = inputs;
+                if enhanced.options.stage.is_some() {
+                    // A clean practice boot uses normal credit/start processing.
+                    controls.coins |= 1;
+                    if self.frames % 2 == 0 {
+                        controls.held[0] |= 128;
+                    }
+                }
+                self.core.step_with_tasks(&mut enhanced, controls, roms)
+            } else {
+                self.core.step_with_tasks(tasks, inputs, roms)
+            }
         }))
         .map_err(|payload| {
             anyhow!(
@@ -323,7 +464,9 @@ impl Session {
             bail!("frame {}: CPU halted: {halt:?}", self.frames + 1);
         }
         self.frames += 1;
-        self.committed_eeprom = *self.core.machine_mut().eeprom;
+        if !self.practice {
+            self.committed_eeprom = *self.core.machine_mut().eeprom;
+        }
         Ok(step.pixel_clocks)
     }
 
@@ -659,13 +802,16 @@ fn run(title: &'static str, play: impl FnOnce(&mut Session, &RomSet) -> Result<(
         title,
         options,
         settings,
-        #[cfg(not(feature = "sdl3"))]
         writable_settings: settings_path.filter(|_| writable),
         #[cfg(feature = "sdl3")]
         data_directory,
         committed_eeprom: *machine.eeprom,
         core: PacmanArrangementCore::from_machine(machine, &roms)?,
         frames: 0,
+        program: pacman_arrangement::program::Program::new(&roms)?,
+        enhancements: Default::default(),
+        live_enhancements: false,
+        practice: false,
     };
     let result = panic::catch_unwind(AssertUnwindSafe(|| play(&mut session, &roms)))
         .unwrap_or_else(|payload| {
@@ -791,5 +937,128 @@ mod crash_tests {
         })();
         fs::remove_dir_all(dir)?;
         result
+    }
+}
+
+#[cfg(all(test, feature = "sdl3"))]
+mod enhancement_tests {
+    use super::*;
+    fn session(roms: &RomSet) -> Session {
+        let core = PacmanArrangementCore::new(roms, None, Some(true)).unwrap();
+        let image = *core.eeprom();
+        Session {
+            title: "test",
+            options: Options::default(),
+            settings: Settings::default(),
+            writable_settings: None,
+            data_directory: PathBuf::new(),
+            core,
+            frames: 0,
+            program: pacman_arrangement::program::Program::new(roms).unwrap(),
+            enhancements: Default::default(),
+            live_enhancements: true,
+            practice: false,
+            committed_eeprom: image,
+            boot_eeprom: image,
+            recording: None,
+            crash_inputs: vec![],
+            crash_directory: PathBuf::new(),
+            dumps: PathBuf::new(),
+        }
+    }
+    #[test]
+    fn dip_reset_commits_even_when_quitting_while_paused() {
+        let Some(roms) = ncv2_testkit::roms() else {
+            return;
+        };
+        let mut s = session(&roms);
+        let options = ncv2_osd::DipOptions::pacman_arrangement(&roms).unwrap();
+        for option in options.options() {
+            let old = u16::from_be_bytes([
+                s.core.eeprom()[option.offset],
+                s.core.eeprom()[option.offset + 1],
+            ]);
+            let value = (old + 1) % option.choices.len() as u16;
+            ncv2_osd::EepromChange {
+                offset: option.offset,
+                value,
+            }
+            .apply(s.core.machine_mut().eeprom.as_mut())
+            .unwrap();
+            s.restart(&roms).unwrap();
+            assert_eq!(
+                &s.committed_eeprom[option.offset..option.offset + 2],
+                &value.to_be_bytes()
+            );
+            assert_eq!(&s.committed_eeprom, s.core.eeprom());
+        }
+    }
+
+    #[test]
+    fn stage_select_clean_boot_and_practice_eeprom() {
+        let Some(roms) = ncv2_testkit::roms() else {
+            return;
+        };
+        for stage in [1, 3, 7, 11, 15, 19, 23] {
+            let mut s = session(&roms);
+            let saved = s.committed_eeprom;
+            s.practice = true;
+            s.restart(&roms).unwrap();
+            s.enhancements.stage = Some(stage);
+            let mut tasks =
+                ncv2_core::system::Complete(pacman_arrangement::Game::new(&roms).unwrap());
+            let mut reached = false;
+            for _ in 0..1400 {
+                s.step(&mut tasks, Controls::default(), &roms).unwrap();
+                if s.enhancements.stage.is_none() && s.core.machine().ram.w(0x406ee4) == stage {
+                    reached = true;
+                    // Exercise map, palette, object and music setup after the handoff.
+                    for _ in 0..180 {
+                        s.step(&mut tasks, Controls::default(), &roms).unwrap();
+                    }
+                    break;
+                }
+            }
+            assert!(
+                reached,
+                "stage {stage} never reached, round {}",
+                s.core.machine().ram.w(0x406ee4)
+            );
+            assert_eq!(
+                s.core.machine().ram.l(0x406ea8),
+                s.program.l(s.program.l(0x9f3b4 + 4 * u32::from(stage)) + 4),
+                "wrong stage descriptor"
+            );
+            s.core.machine_mut().eeprom[0x200] ^= 0xff;
+            s.step(&mut tasks, Controls::default(), &roms).unwrap();
+            assert_eq!(
+                s.committed_eeprom, saved,
+                "practice changed persistent EEPROM"
+            );
+        }
+    }
+    #[test]
+    fn headless_and_oracle_dispatch_ignore_enhancements() {
+        let Some(roms) = ncv2_testkit::roms() else {
+            return;
+        };
+        let mut original = session(&roms);
+        let mut opted = session(&roms);
+        opted.settings.fix_ghost_names = true;
+        opted.settings.skip_intro = true;
+        opted.settings.world_select = true;
+        original.live_enhancements = false;
+        opted.live_enhancements = false;
+        original.options.frames = Some(500);
+        opted.options.frames = Some(500);
+        let mut a = ncv2_core::system::Complete(pacman_arrangement::Game::new(&roms).unwrap());
+        let mut b = ncv2_core::system::Complete(pacman_arrangement::Game::new(&roms).unwrap());
+        for _ in 0..500 {
+            original.step(&mut a, Controls::default(), &roms).unwrap();
+            opted.step(&mut b, Controls::default(), &roms).unwrap();
+            assert_eq!(original.core.machine().ram, opted.core.machine().ram);
+            assert_eq!(original.core.machine().vdp, opted.core.machine().vdp);
+            assert_eq!(original.core.eeprom(), opted.core.eeprom());
+        }
     }
 }

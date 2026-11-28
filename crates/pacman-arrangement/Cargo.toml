@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow = "1.0.104"
 ncv2-desktop = { path = "../ncv2-desktop", default-features = false, optional = true }
+ncv2-osd = { path = "../ncv2-osd", optional = true }
 ncv2-input = { path = "../ncv2-input" }
 ncv2-audio = { path = "../ncv2-audio" }
 ncv2-core = { path = "../ncv2-core" }
@@ -20,10 +21,10 @@ crc32fast = "1.5.5"
 ncv2-sdl3 = { path = "../ncv2-sdl3", optional = true }
 
 [features]
-default = ["desktop", "gamepad", "audio"]
+default = ["sdl3"]
 frontend = ["dep:ncv2-desktop"]
 desktop = ["frontend", "ncv2-desktop/window"]
-sdl3 = ["frontend", "dep:ncv2-sdl3"]
+sdl3 = ["frontend", "dep:ncv2-sdl3", "dep:ncv2-osd"]
 audio = ["desktop", "ncv2-desktop/audio"]
 gamepad = ["desktop", "ncv2-desktop/gamepad"]
 

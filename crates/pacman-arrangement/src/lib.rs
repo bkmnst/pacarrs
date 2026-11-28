@@ -258,3 +258,5 @@ impl PartialTasks for Game {
 
 pub mod core_api;
 pub use core_api::{CoreError, FrameStep, PacmanArrangementCore};
+
+pub mod enhancements;

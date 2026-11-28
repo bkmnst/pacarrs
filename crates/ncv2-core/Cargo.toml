@@ -9,8 +9,8 @@ rust-version.workspace = true
 [dependencies]
 ncv2-audio = { path = "../ncv2-audio" }
 crc32fast = "1.5.5"
-ncv2-graphics = { version = "0.1.0", path = "../ncv2-graphics" }
-ncv2-rom = { version = "0.1.0", path = "../ncv2-rom" }
+ncv2-graphics = { version = "0.2.0", path = "../ncv2-graphics" }
+ncv2-rom = { version = "0.2.0", path = "../ncv2-rom" }
 thiserror = "2.0.21"
 
 [lints]

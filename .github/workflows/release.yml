@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag such as v0.1.0 to build Pac-Man Arrangement for every platform
+# Push a tag such as v0.2.0 to build Pac-Man Arrangement for every platform
 # and publish the archives as a GitHub release.
 on:
   push:
@@ -34,7 +34,7 @@ jobs:
       - name: Linux audio/gamepad development files
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev pkg-config cmake libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev
-      - run: cargo build --release --locked -p pacman-arrangement --bin pacman-arrangement
+      - run: cargo build --release --locked -p pacman-arrangement --bin pacman-arrangement --no-default-features --features sdl3
       - name: Package
         shell: bash
         run: |

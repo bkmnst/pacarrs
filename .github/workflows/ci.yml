@@ -44,6 +44,8 @@ jobs:
       - run: cargo check -p pacman-arrangement --no-default-features --features sdl3
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p pacman-arrangement --no-default-features --features desktop,audio,gamepad --all-targets -- -D warnings
+      - run: cargo test -p pacman-arrangement --no-default-features --features desktop,audio,gamepad
       # ROM-dependent tests skip themselves: CI has no ROMs.
       - run: cargo test --workspace
       - run: cargo build --release --workspace

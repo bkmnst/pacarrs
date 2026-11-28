@@ -15,6 +15,8 @@ ncv2-audio = { path = "../ncv2-audio" }
 ncv2-input = { path = "../ncv2-input" }
 ncv2-graphics = { path = "../ncv2-graphics" }
 
+ncv2-osd = { path = "../ncv2-osd" }
+
 [dev-dependencies]
 ncv2-rom = { path = "../ncv2-rom" }
 
@@ -29,3 +31,6 @@ build-from-source = ["sdl3/build-from-source", "sdl3/static-link"]
 [lints.rust]
 unsafe_code = "warn"
 missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

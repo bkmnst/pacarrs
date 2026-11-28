@@ -32,15 +32,17 @@ cargo run --release -- --roms /path/to/ncv2.zip
 On Linux, install the development packages first:
 
 ```sh
-sudo apt-get install build-essential pkg-config libasound2-dev libudev-dev
+sudo apt-get install build-essential pkg-config cmake libasound2-dev libudev-dev \
+  libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev \
+  libxrender-dev libxss-dev libxtst-dev
 ```
 
-The default frontend uses winit, softbuffer, CPAL and gilrs. An alternative
-SDL3 frontend is available; its build prerequisites and settings are documented
+The default frontend uses SDL3. The optional legacy desktop uses winit,
+softbuffer, CPAL and gilrs; its build prerequisites and settings are documented
 in [the frontend guide](docs/frontend.md):
 
 ```sh
-cargo run --release --no-default-features --features sdl3 -- --roms /path/to/ncv2.zip
+cargo run --release -- --roms /path/to/ncv2.zip
 ```
 
 Without `--roms`, use `NCV2_ROM_PATH`, `rom_path` in `settings.toml`, or put
@@ -57,8 +59,7 @@ beside the executable (beside the `.app` on macOS). Free play is enabled by defa
 | Coin | 5 | 6 |
 
 Gamepads use the D-pad or left stick, face buttons, Select for coins and Start
-to join. F11 or Alt+Enter toggles fullscreen. In the default frontend, Esc
-quits; in SDL3, Esc pauses and Q quits. See [the player guide](crates/pacman-arrangement/PLAYING.md)
+to join. F11 or Alt+Enter toggles fullscreen. Esc opens the SDL3 pause menu; QUIT, window close or Cmd+Q/Alt+F4 exits. See [the player guide](crates/pacman-arrangement/PLAYING.md)
 for settings, saves and platform packaging.
 
 ## Development
@@ -98,3 +99,6 @@ Source code is [BSD-3-Clause](LICENSE); this license does not cover the game
 or its ROM data. Existing application icons are ROM-derived and documented
 [separately](crates/pacman-arrangement/assets/icon/README.md).
 MAME and other dependency credits are retained in [third-party notices](THIRD-PARTY-NOTICES.md).
+
+Build the optional legacy frontend with
+`--no-default-features --features desktop,audio,gamepad`.

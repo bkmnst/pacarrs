@@ -111,6 +111,18 @@ impl PacmanArrangementCore {
         dst: &mut [u32],
         run_ahead: bool,
     ) -> Result<(), CoreError> {
+        self.render_native_with_policy(roms, format, dst, run_ahead, None)
+    }
+
+    /// Host-only optional presentation policy, isolated in a speculative copy.
+    pub fn render_native_with_policy(
+        &mut self,
+        roms: &RomSet,
+        format: PixelFormat,
+        dst: &mut [u32],
+        run_ahead: bool,
+        options: Option<&crate::enhancements::Enhancements>,
+    ) -> Result<(), CoreError> {
         if !run_ahead || self.machine.halt.is_some() {
             self.render_native(roms, format, dst);
             return Ok(());
@@ -122,8 +134,22 @@ impl PacmanArrangementCore {
         };
         let mut game = Complete(self.game.0.clone());
         let mut mailbox = self.mailbox.clone();
-        frame::run(&mut machine, &mut game, &mut mailbox)
-            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        let result = if let Some(options) = options {
+            let mut options = options.clone();
+            let program = crate::program::Program::new(roms)?;
+            frame::run(
+                &mut machine,
+                &mut crate::enhancements::EnhancedTasks {
+                    tasks: &mut game,
+                    options: &mut options,
+                    program: &program,
+                },
+                &mut mailbox,
+            )
+        } else {
+            frame::run(&mut machine, &mut game, &mut mailbox)
+        };
+        result.map_err(|error| anyhow::anyhow!("{error:?}"))?;
         crate::boot::resume_attract(&mut machine, roms)?;
         let state = machine.vdp.display_state(machine.gfx_bank);
         render_native_into(&state, &roms.graphics, &mut self.scratch, format, dst);

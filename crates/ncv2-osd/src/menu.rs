@@ -55,9 +55,13 @@ pub enum Setting {
     Volume,
     Mute,
     Pitch,
+    FixGhostNames,
+    SkipIntro,
+    Rumble,
+    WorldSelect,
 }
 impl Setting {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 14] = [
         Self::Aspect,
         Self::Scaling,
         Self::Rotation,
@@ -68,6 +72,10 @@ impl Setting {
         Self::Volume,
         Self::Mute,
         Self::Pitch,
+        Self::FixGhostNames,
+        Self::SkipIntro,
+        Self::Rumble,
+        Self::WorldSelect,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -81,6 +89,10 @@ impl Setting {
             Self::Volume => "VOLUME",
             Self::Mute => "MUTE",
             Self::Pitch => "PITCH",
+            Self::FixGhostNames => "FIX GHOST NAMES",
+            Self::SkipIntro => "SKIP INTRO",
+            Self::Rumble => "RUMBLE",
+            Self::WorldSelect => "WORLD SELECT",
         }
     }
     fn count(self) -> u16 {
@@ -110,12 +122,12 @@ impl Setting {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    values: [u16; 10],
+    values: [u16; 14],
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            values: [0, 0, 0, 0, 1, 0, 1, 100, 0, 0],
+            values: [0, 0, 0, 0, 1, 0, 1, 100, 0, 0, 0, 0, 1, 0],
         }
     }
 }
@@ -135,6 +147,8 @@ pub enum MenuPage {
     Audio,
     ArcadeDips,
     Jukebox,
+    Enhancements,
+    StageSelect,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OsdAction {
@@ -144,6 +158,8 @@ pub enum OsdAction {
     SettingChanged { setting: Setting, value: u16 },
     EepromChanged(EepromChange),
     PlayTrack(u16),
+    StopSounds,
+    SelectStage(u16),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -254,11 +270,13 @@ impl OsdMenu {
     }
     fn count(&self) -> usize {
         match self.page {
-            MenuPage::Main => 6,
-            MenuPage::Video => 7,
+            MenuPage::Main => 7,
+            MenuPage::Video => 6,
             MenuPage::Audio => 4,
             MenuPage::ArcadeDips => self.dips.0.len().max(1),
-            MenuPage::Jukebox => 1,
+            MenuPage::Jukebox => 2,
+            MenuPage::Enhancements => 5,
+            MenuPage::StageSelect => 7,
         }
     }
     fn enter(&mut self, page: MenuPage) {
@@ -276,6 +294,7 @@ impl OsdMenu {
                     self.open = false;
                     return vec![OsdAction::Resume];
                 }
+                MenuPage::StageSelect => self.enter(MenuPage::Enhancements),
                 MenuPage::Jukebox => {
                     self.enter(MenuPage::Audio);
                     self.selected = 3;
@@ -312,6 +331,7 @@ impl OsdMenu {
                     2 => self.enter(MenuPage::Video),
                     3 => self.enter(MenuPage::Audio),
                     4 => self.enter(MenuPage::ArcadeDips),
+                    5 => self.enter(MenuPage::Enhancements),
                     _ => {
                         self.open = false;
                         return vec![OsdAction::Quit];
@@ -326,7 +346,31 @@ impl OsdMenu {
             }
             return Vec::new();
         }
+        if self.page == MenuPage::Enhancements && self.selected == 4 {
+            if confirm && self.settings.get(Setting::WorldSelect) != 0 {
+                self.enter(MenuPage::StageSelect);
+            }
+            return Vec::new();
+        }
+        if self.page == MenuPage::StageSelect {
+            if confirm {
+                self.open = false;
+                return vec![OsdAction::SelectStage(if self.selected == 6 {
+                    23
+                } else {
+                    [1, 3, 7, 11, 15, 19][self.selected]
+                })];
+            }
+            return Vec::new();
+        }
         if self.page == MenuPage::Jukebox {
+            if self.selected == 1 {
+                return if confirm {
+                    vec![OsdAction::StopSounds]
+                } else {
+                    Vec::new()
+                };
+            }
             if self.track_count > 0 {
                 if left {
                     self.track = (u32::from(self.track) + u32::from(self.track_count) - 1)
@@ -362,7 +406,9 @@ impl OsdMenu {
                 })];
             }
         } else {
-            let index = if self.page == MenuPage::Audio {
+            let index = if self.page == MenuPage::Enhancements {
+                10 + self.selected
+            } else if self.page == MenuPage::Audio {
                 7 + self.selected
             } else {
                 self.selected
@@ -415,6 +461,8 @@ impl OsdMenu {
             MenuPage::Audio => "AUDIO",
             MenuPage::ArcadeDips => "ARCADE DIPS - RESTART TO APPLY",
             MenuPage::Jukebox => "JUKEBOX",
+            MenuPage::Enhancements => "ENHANCEMENTS / PRACTICE",
+            MenuPage::StageSelect => "STAGE SELECT - PRACTICE",
         };
         font.text(
             surface,
@@ -426,9 +474,16 @@ impl OsdMenu {
         );
         for i in 0..self.count() {
             let label = match self.page {
-                MenuPage::Main => {
-                    ["RESUME", "RESTART", "VIDEO", "AUDIO", "ARCADE DIPS", "QUIT"][i].into()
-                }
+                MenuPage::Main => [
+                    "RESUME",
+                    "RESTART",
+                    "VIDEO",
+                    "AUDIO",
+                    "ARCADE DIPS",
+                    "ENHANCEMENTS",
+                    "QUIT",
+                ][i]
+                    .into(),
                 MenuPage::Video | MenuPage::Audio => {
                     if self.page == MenuPage::Audio && i == 3 {
                         "JUKEBOX".into()
@@ -449,8 +504,29 @@ impl OsdMenu {
                     || "ROM REQUIRED".into(),
                     |o| format!("{}: {}", o.name, o.choices[usize::from(self.dip_values[i])]),
                 ),
+                MenuPage::Enhancements => {
+                    if i == 4 {
+                        "STAGE SELECT".into()
+                    } else {
+                        let setting = Setting::ALL[10 + i];
+                        format!(
+                            "{}: {}",
+                            setting.name(),
+                            setting.label(self.settings.get(setting))
+                        )
+                    }
+                }
+                MenuPage::StageSelect => {
+                    if i == 6 {
+                        "ROBOT GHOST".into()
+                    } else {
+                        format!("WORLD {i}")
+                    }
+                }
                 MenuPage::Jukebox => {
-                    if self.track_count == 0 {
+                    if i == 1 {
+                        "STOP".into()
+                    } else if self.track_count == 0 {
                         "NO TRACKS".into()
                     } else {
                         format!("TRACK {:03}  CONFIRM TO PLAY", self.track)

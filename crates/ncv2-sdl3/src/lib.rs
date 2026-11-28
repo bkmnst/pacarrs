@@ -1,4 +1,5 @@
 //! SDL3 native texture frontend.
+mod input;
 mod startup;
 pub use startup::{request_rom, show_fatal};
 mod activity;
@@ -7,7 +8,8 @@ mod timing;
 use anyhow::{Result, anyhow, ensure};
 use ncv2_audio::playback::{AudioBuffer, Playback};
 use ncv2_audio::realtime::RealtimeEngine;
-use ncv2_input::{Action, CabinetInputs};
+use ncv2_input::CabinetInputs;
+use ncv2_osd::{MenuInputs, MenuPage, OsdAction, OsdMenu, RomFont, Setting, Surface, ToastQueue};
 use sdl3::{
     audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream},
     event::Event,
@@ -74,6 +76,19 @@ pub trait Game {
         Ok(())
     }
     fn drain_audio(&mut self) -> Vec<[i16; 2]>;
+    fn osd_font(&self) -> RomFont {
+        RomFont::default()
+    }
+    fn osd_menu(&self) -> OsdMenu {
+        OsdMenu::default()
+    }
+    fn osd_action(&mut self, _action: &OsdAction) -> Result<()> {
+        Ok(())
+    }
+    fn rumble(&mut self) -> bool {
+        false
+    }
+
     /// Native live games can transfer a booted H8/C352 to the device. Replays
     /// and hybrid dispatchers keep the deterministic queued path by default.
     fn take_realtime_audio(&mut self, _output_rate: f64) -> Option<RealtimeEngine> {
@@ -124,6 +139,7 @@ fn configure_vsync(canvas: &sdl3::render::WindowCanvas, enabled: bool) -> Result
 /// Platform display and control preferences.
 #[derive(Debug, Clone)]
 pub struct Settings {
+    pub bindings: ncv2_input::Bindings,
     pub screenshots: std::path::PathBuf,
     pub bezel_path: Option<std::path::PathBuf>,
     pub rotation: u16,
@@ -139,6 +155,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            bindings: ncv2_input::Bindings::default(),
             screenshots: "screenshots".into(),
             bezel_path: None,
             rotation: 90,
@@ -161,6 +178,7 @@ pub fn run(
     audio_enabled: bool,
     settings: &Settings,
 ) -> Result<()> {
+    let mut settings = settings.clone();
     ensure!(
         matches!(settings.rotation, 0 | 90 | 180 | 270),
         "rotation must be 0, 90, 180 or 270"
@@ -208,6 +226,18 @@ pub fn run(
     // texture most recently queued for display. No frame-sized CPU copy.
     let mut textures = [make_texture()?, make_texture()?];
     let mut texture_index = 0usize;
+    let font = game.osd_font();
+    let mut menu = game.osd_menu();
+    let mut toasts = ToastQueue::default();
+    let mut overlay = creator.create_texture_streaming(PixelFormat::ARGB8888, 384, 320)?;
+    overlay.set_blend_mode(sdl3::render::BlendMode::Blend);
+    let mut overlay_pixels = vec![0u32; 384 * 320];
+    let mut overlay_visible = false;
+    let mut menu_keys = MenuInputs::default();
+    let mut last_ui = std::time::Instant::now();
+    let mut pad_pause_held = false;
+    let mut open_requested = false;
+
     let mut scanlines = creator.create_texture_streaming(PixelFormat::ARGB8888, 1, 288)?;
     scanlines.set_blend_mode(sdl3::render::BlendMode::Blend);
     scanlines.with_lock(None, |bytes, pitch| {
@@ -318,7 +348,7 @@ pub fn run(
     let mut cursor_visible = mouse.is_cursor_showing();
     let mut game_activity = activity::GameActivity::new();
     game_activity.set_active(true);
-    let mut inputs = CabinetInputs::default();
+    let mut keys = std::collections::HashSet::new();
     let mut paused = false;
     let mut fullscreen = settings.fullscreen;
     canvas.window_mut().set_fullscreen(fullscreen)?;
@@ -345,13 +375,15 @@ pub fn run(
     let mut texture_ready = false;
     'running: loop {
         let start = std::time::Instant::now();
+        let mut menu_pulses = MenuInputs::default();
         for event in events.poll_iter() {
             match event {
                 Event::Window {
                     win_event: sdl3::event::WindowEvent::FocusLost,
                     ..
                 } => {
-                    inputs = CabinetInputs::default();
+                    keys.clear();
+                    menu_keys = MenuInputs::default();
                 }
                 Event::KeyDown {
                     keycode: Some(Keycode::Return),
@@ -368,9 +400,11 @@ pub fn run(
                     mouse_activity = std::time::Instant::now();
                 }
                 Event::GamepadRemoved { .. } => {
+                    toasts.push("GAMEPAD DISCONNECTED", std::time::Duration::from_secs(2));
                     pads.retain(|(_, pad)| pad.connected());
                 }
                 Event::GamepadAdded { which, .. } => {
+                    toasts.push("GAMEPAD CONNECTED", std::time::Duration::from_secs(2));
                     pads.retain(|(_, pad)| pad.connected());
                     if !pads.iter().any(|(_, pad)| pad.id().ok() == Some(which))
                         && let Some(player) =
@@ -389,6 +423,16 @@ pub fn run(
                 } => {
                     configure_vsync(&canvas, !vsync)?;
                     vsync = !vsync;
+                    settings.vsync = vsync;
+                    menu.settings.set(Setting::VSync, u16::from(vsync));
+                    game.osd_action(&OsdAction::SettingChanged {
+                        setting: Setting::VSync,
+                        value: u16::from(vsync),
+                    })?;
+                    toasts.push(
+                        format!("VSYNC {}", if vsync { "ON" } else { "OFF" }),
+                        std::time::Duration::from_secs(2),
+                    );
                     if let Some(log) = &mut diagnostics {
                         log.change_vsync(vsync)?;
                     } else {
@@ -442,32 +486,34 @@ pub fn run(
                     encoder.set_color(png::ColorType::Rgb);
                     encoder.set_depth(png::BitDepth::Eight);
                     encoder.write_header()?.write_image_data(&rgb)?;
+                    toasts.push("SCREENSHOT SAVED", std::time::Duration::from_secs(2));
                 }
                 Event::KeyDown {
                     keycode: Some(Keycode::Q),
+                    keymod,
                     ..
-                } => break 'running,
+                } if keymod
+                    .intersects(sdl3::keyboard::Mod::LGUIMOD | sdl3::keyboard::Mod::RGUIMOD) =>
+                {
+                    break 'running;
+                }
+                Event::KeyDown {
+                    keycode: Some(Keycode::F4),
+                    keymod,
+                    ..
+                } if keymod
+                    .intersects(sdl3::keyboard::Mod::LALTMOD | sdl3::keyboard::Mod::RALTMOD) =>
+                {
+                    break 'running;
+                }
                 Event::KeyDown {
                     keycode: Some(Keycode::Escape),
                     repeat: false,
                     ..
-                } => {
-                    paused = !paused;
-                    game_activity.set_active(!paused);
-                    clock.reset(std::time::Instant::now());
-                    if let Some(control) = &realtime {
-                        control.set_paused(paused);
-                        if !paused && let Some(stream) = &stream {
-                            stream.resume()?;
-                            device_paused = false;
-                        }
-                    } else if let Some(stream) = &stream {
-                        if paused {
-                            stream.pause()?;
-                        } else {
-                            stream.resume()?;
-                        }
-                    }
+                } if !menu.is_open() => {
+                    menu_keys.back = true;
+                    menu_pulses.back = true;
+                    open_requested = true;
                 }
                 Event::KeyDown {
                     keycode: Some(Keycode::F11),
@@ -484,19 +530,16 @@ pub fn run(
                     keycode: Some(key), ..
                 } => {
                     let down = matches!(event, Event::KeyDown { .. });
-                    let action = match key {
-                        Keycode::Up => Some(Action::P1Up),
-                        Keycode::Down => Some(Action::P1Down),
-                        Keycode::Left => Some(Action::P1Left),
-                        Keycode::Right => Some(Action::P1Right),
-                        Keycode::_1 => Some(Action::P1Start),
-                        Keycode::_2 => Some(Action::P2Start),
-                        Keycode::_5 => Some(Action::Coin1),
-                        Keycode::_6 => Some(Action::Coin2),
-                        _ => None,
-                    };
-                    if let Some(action) = action {
-                        inputs.set(action, down);
+                    let name = input::key_name(key);
+                    menu_keys.set_key(&name, down);
+                    if down {
+                        menu_pulses.set_key(&name, true);
+                    }
+                    let host = ncv2_input::HostInput::Key(name);
+                    if down {
+                        keys.insert(host);
+                    } else {
+                        keys.remove(&host);
                     }
                 }
                 _ => {}
@@ -508,57 +551,183 @@ pub fn run(
             cursor_visible = want_cursor;
         }
         pads.retain(|(_, pad)| pad.connected());
-        let mut cabinet = inputs;
-        for &(player, ref pad) in &pads {
-            use sdl3::gamepad::{Axis, Button};
-            let [x, y] = gates[player].update(
+        let mut directions = [[0; 2]; 2];
+        for (player, pad) in &pads {
+            use sdl3::gamepad::Axis;
+            directions[*player] = gates[*player].update(
                 f32::from(pad.axis(Axis::LeftX)) / 32768.0,
                 f32::from(pad.axis(Axis::LeftY)) / 32768.0,
                 settings.stick_mode,
                 settings.stick_deadzone,
             );
-            let actions = if player == 0 {
-                [
-                    Action::P1Left,
-                    Action::P1Right,
-                    Action::P1Up,
-                    Action::P1Down,
-                    Action::P1Start,
-                    Action::Coin1,
-                ]
-            } else {
-                [
-                    Action::P2Left,
-                    Action::P2Right,
-                    Action::P2Up,
-                    Action::P2Down,
-                    Action::P2Start,
-                    Action::Coin2,
-                ]
-            };
-            for (action, down) in actions.into_iter().zip([
-                x < 0 || pad.button(Button::DPadLeft),
-                x > 0 || pad.button(Button::DPadRight),
-                y < 0 || pad.button(Button::DPadUp),
-                y > 0 || pad.button(Button::DPadDown),
-                pad.button(Button::Start),
-                pad.button(Button::Back),
-            ]) {
-                cabinet.set(action, down || inputs.is_down(action));
+        }
+        let cabinet = input::resolve(&settings.bindings, &keys, &pads, &directions);
+        let pad_pause = pads.iter().any(|(_, pad)| {
+            use sdl3::gamepad::Button;
+            pad.button(Button::Guide) || (pad.button(Button::Back) && pad.button(Button::Start))
+        });
+        let mut held = MenuInputs::from(cabinet);
+        held.up |= menu_keys.up || menu_pulses.up;
+        held.down |= menu_keys.down || menu_pulses.down;
+        held.left |= menu_keys.left || menu_pulses.left;
+        held.right |= menu_keys.right || menu_pulses.right;
+        held.confirm |= menu_keys.confirm || menu_pulses.confirm;
+        held.back |= menu_keys.back || menu_pulses.back || pad_pause;
+        if (open_requested || (pad_pause && !pad_pause_held)) && !menu.is_open() {
+            menu.open(held);
+        }
+        open_requested = false;
+        pad_pause_held = pad_pause;
+        let ui_now = std::time::Instant::now();
+        let elapsed = ui_now.duration_since(last_ui);
+        last_ui = ui_now;
+        let had_toast = !toasts.is_empty();
+        toasts.update(elapsed);
+        let previous_page = menu.page();
+        for action in menu.update(held, elapsed) {
+            match action {
+                OsdAction::Quit => break 'running,
+                OsdAction::SettingChanged { setting, value } => {
+                    match setting {
+                        Setting::Aspect => settings.square_pixels = value != 0,
+                        Setting::Scaling => {
+                            settings.smooth = value != 0;
+                            for texture in &mut textures {
+                                texture.set_scale_mode(if settings.smooth {
+                                    sdl3::render::ScaleMode::Linear
+                                } else {
+                                    sdl3::render::ScaleMode::Nearest
+                                });
+                            }
+                        }
+                        Setting::Rotation => settings.rotation = value * 90,
+                        Setting::Scanlines => settings.scanlines = f32::from(value) / 100.0,
+                        Setting::VSync => {
+                            configure_vsync(&canvas, value != 0)?;
+                            vsync = value != 0;
+                            settings.vsync = vsync;
+                        }
+                        Setting::RunAhead => settings.run_ahead = value != 0,
+                        Setting::Volume => {
+                            if let Some(control) = &realtime {
+                                control.set_master_volume(f32::from(value) / 100.0);
+                            }
+                        }
+                        Setting::Mute => {
+                            if let Some(control) = &realtime {
+                                control.set_muted(value != 0);
+                            }
+                        }
+                        Setting::Pitch => {
+                            if let Some(control) = &realtime {
+                                control.set_audio_pitch(if value == 0 {
+                                    ncv2_audio::AudioPitch::Arcade
+                                } else {
+                                    ncv2_audio::AudioPitch::ConsoleGba
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                    toasts.push(
+                        format!("{}: {}", setting.name(), setting.label(value)),
+                        std::time::Duration::from_secs(2),
+                    );
+                }
+                OsdAction::SelectStage(_) => toasts.push(
+                    "PRACTICE - EEPROM PROTECTED",
+                    std::time::Duration::from_secs(3),
+                ),
+                OsdAction::EepromChanged(_) => toasts.push(
+                    "ARCADE DIPS APPLIED - RESTARTED",
+                    std::time::Duration::from_secs(2),
+                ),
+                OsdAction::Restart => toasts.push("RESTARTED", std::time::Duration::from_secs(2)),
+                OsdAction::PlayTrack(code) => {
+                    if let Some(control) = &realtime {
+                        control.play_sound_code(code);
+                    }
+                }
+                OsdAction::StopSounds => {
+                    if let Some(control) = &realtime {
+                        control.stop_all_sounds();
+                    }
+                }
+                _ => {}
             }
+            game.osd_action(&action)?;
+            if matches!(
+                action,
+                OsdAction::Restart | OsdAction::EepromChanged(_) | OsdAction::SelectStage(_)
+            ) {
+                // A reset replaces the board and its H8; replace callback ownership too.
+                if let Some(stream) = &mut stream {
+                    stream.pause()?;
+                    if let Some(engine) = game.take_realtime_audio(48_000.0) {
+                        realtime = Some(engine.control());
+                        if let Some(control) = &realtime {
+                            control.set_paused(menu.is_open());
+                        }
+                        *stream
+                            .lock()
+                            .ok_or_else(|| anyhow!("cannot lock audio stream"))? =
+                            Audio::Realtime(Box::new(engine));
+                    }
+                    stream.resume()?;
+                    device_paused = false;
+                }
+                texture_ready = false;
+            }
+        }
+        if previous_page == MenuPage::Jukebox
+            && menu.page() != MenuPage::Jukebox
+            && let Some(control) = &realtime
+        {
+            control.end_jukebox();
+        }
+        if paused != menu.is_open() {
+            paused = menu.is_open();
+            game_activity.set_active(!paused);
+            clock.reset(ui_now);
+            if let Some(control) = &realtime {
+                control.set_paused(paused);
+                if !paused && let Some(stream) = &stream {
+                    stream.resume()?;
+                    device_paused = false;
+                }
+            } else if let Some(stream) = &stream {
+                if paused {
+                    stream.pause()?;
+                } else {
+                    stream.resume()?;
+                }
+            }
+        }
+        if let Some(control) = &realtime {
+            control.set_master_volume(f32::from(menu.settings.get(Setting::Volume)) / 100.0);
+            control.set_muted(menu.settings.get(Setting::Mute) != 0);
+        }
+        if realtime.is_none()
+            && let Some(stream) = &mut stream
+            && let Some(mut callback) = stream.lock()
+            && let Audio::Queued(playback) = &mut *callback
+        {
+            playback.set_master_volume(f32::from(menu.settings.get(Setting::Volume)) / 100.0);
+            playback.set_muted(menu.settings.get(Setting::Mute) != 0);
         }
         // A sound-test command can arrive after the normal pause fade stopped
         // the device. Run callbacks until playback or its reset has completed.
         if device_paused
             && realtime
                 .as_ref()
-                .is_some_and(|control| !control.is_silent())
+                .is_some_and(|control| menu.page() == MenuPage::Jukebox || !control.is_silent())
             && let Some(stream) = &stream
         {
             stream.resume()?;
             device_paused = false;
         }
         if paused
+            && menu.page() != MenuPage::Jukebox
             && !device_paused
             && realtime.as_ref().is_some_and(|control| control.is_silent())
             && let Some(stream) = &stream
@@ -585,6 +754,11 @@ pub fn run(
                 buffer.push(game.drain_audio());
             } else if realtime.is_none() {
                 drop(game.drain_audio());
+            }
+        }
+        if steps > 0 && game.rumble() {
+            for (_, pad) in &mut pads {
+                let _ = pad.set_rumble(6000, 10000, 90);
             }
         }
         if steps > 0 {
@@ -644,6 +818,13 @@ pub fn run(
             false,
         )?;
         if settings.scanlines > 0.0 {
+            scanlines.with_lock(None, |bytes, pitch| {
+                bytes.fill(0);
+                let alpha = (settings.scanlines.clamp(0.0, 1.0) * 255.0) as u32;
+                for y in (1..288).step_by(2) {
+                    bytes[y * pitch..y * pitch + 4].copy_from_slice(&(alpha << 24).to_ne_bytes());
+                }
+            })?;
             canvas.copy(
                 &scanlines,
                 None,
@@ -657,6 +838,17 @@ pub fn run(
         }
         if let Some(bezel) = &bezel {
             canvas.copy(bezel, None, None)?;
+        }
+        if menu.is_open() || had_toast || !toasts.is_empty() || overlay_visible {
+            overlay_pixels.fill(0);
+            let mut surface = Surface::new(&mut overlay_pixels, 384, 320);
+            menu.render(&mut surface, &font);
+            toasts.render(&mut surface, &font);
+            overlay.update(None, bytemuck::cast_slice(&overlay_pixels), 384 * 4)?;
+            overlay_visible = menu.is_open() || !toasts.is_empty();
+        }
+        if overlay_visible {
+            canvas.copy(&overlay, None, None)?;
         }
         canvas.present();
         let present_time = present_start.elapsed();
@@ -776,6 +968,84 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn pause_menu_freezes_frames_and_q_keeps_playing() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let _guard = SDL_TEST.lock().unwrap();
+        sdl3::hint::set("SDL_VIDEO_DRIVER", "dummy");
+        let sdl = sdl3::init().unwrap();
+        let sender = sdl.event().unwrap().event_sender();
+        let frames = Arc::new(AtomicUsize::new(0));
+        struct Counter(Arc<AtomicUsize>);
+        impl Game for Counter {
+            fn step(&mut self, _: CabinetInputs) -> Result<std::time::Duration> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(std::time::Duration::from_secs_f64(1.0 / 60.0))
+            }
+            fn render(&mut self, pixels: &mut [u32]) {
+                pixels.fill(0xff000000);
+            }
+            fn drain_audio(&mut self) -> Vec<[i16; 2]> {
+                vec![]
+            }
+        }
+        let count = frames.clone();
+        let driver = std::thread::spawn(move || {
+            // The wrapper cannot serialize keyboard events yet. SDL copies this
+            // fully initialized event synchronously; no pointers cross threads.
+            #[allow(unsafe_code)]
+            let tap = |key: Keycode| {
+                for down in [true, false] {
+                    let mut event: sdl3::sys::events::SDL_Event = unsafe { std::mem::zeroed() };
+                    event.key = sdl3::sys::events::SDL_KeyboardEvent {
+                        r#type: if down {
+                            sdl3::sys::events::SDL_EVENT_KEY_DOWN
+                        } else {
+                            sdl3::sys::events::SDL_EVENT_KEY_UP
+                        },
+                        key: key.into(),
+                        down,
+                        ..Default::default()
+                    };
+                    assert!(unsafe { sdl3::sys::events::SDL_PushEvent(&mut event) });
+                }
+            };
+            let wait = || std::thread::sleep(std::time::Duration::from_millis(150));
+            wait();
+            tap(Keycode::Escape);
+            wait();
+            let frozen = count.load(Ordering::SeqCst);
+            wait();
+            let still_frozen = count.load(Ordering::SeqCst);
+            tap(Keycode::Escape);
+            wait();
+            let resumed = count.load(Ordering::SeqCst);
+            tap(Keycode::Q);
+            wait();
+            let after_q = count.load(Ordering::SeqCst);
+            sender.push_event(Event::Quit { timestamp: 0 }).unwrap();
+            (frozen, still_frozen, resumed, after_q)
+        });
+        run(
+            &mut Counter(frames),
+            "menu smoke",
+            false,
+            &Settings {
+                vsync: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (frozen, still_frozen, resumed, after_q) = driver.join().unwrap();
+        assert!(frozen > 0);
+        assert_eq!(frozen, still_frozen);
+        assert!(resumed > frozen);
+        assert!(after_q > resumed);
+    }
+
     #[test]
     fn live_sdl_audio_advances_while_video_step_is_stalled() {
         let _guard = SDL_TEST.lock().unwrap();

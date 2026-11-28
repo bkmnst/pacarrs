@@ -26,7 +26,8 @@ both sound endpoints, renders the future frame and discards the copy. Errors
 propagate to the host. Committed stepping, audio, EEPROM and replay recording
 continue once per real frame. A halted board renders its current state.
 
-The legacy desktop remains the default. Select SDL3 without the legacy
+SDL3 is the default. Build the optional legacy desktop with
+`--no-default-features --features desktop,audio,gamepad`. SDL3 omits legacy
 window and device backends:
 
 ```sh
@@ -55,6 +56,12 @@ scaling = "integer"    # or "smooth"
 rotation = 90          # 0, 90, 180, 270
 scanlines = 0.0        # 0..1
 run_ahead = false     # optional one-frame speculative presentation
+fix_ghost_names = false
+skip_intro = false
+world_select = false
+rumble = true
+volume = 100          # 0..100
+muted = false
 # bezel_path = "/path/to/overlay.png"
 stick_mode = "4way"    # or "8way"
 stick_deadzone = 0.35
@@ -111,9 +118,10 @@ On macOS a scoped UserInteractive process activity requests timing precision
 while playing; pause and exit end that activity. It does not select CPU cores
 or disable Low Power Mode.
 
-SDL keys: arrows, 1/2 start, 5/6 coin; F11 or Alt+Enter fullscreen,
+SDL keys use `bindings`: arrows and R/F/D/G move P1/P2; LCtrl/LAlt/Space
+and A/S/Q are buttons 1–3; 1/2 start, 5/6 coin; F11 or Alt+Enter fullscreen,
 F9 toggles VSync and starts timing capture, F12 saves a PNG in screenshots/, Escape
-pause/resume, Q or window close quit. Two SDL gamepads supply D-pad/left
+pause menu; QUIT, Cmd+Q/Alt+F4 or window close quits. Two SDL gamepads supply D-pad/left
 stick, Start and Back (coin). Disconnected controllers are removed before
 constructing each frame's controls. Scanlines use an alpha pattern texture;
 an optional RGB/RGBA PNG bezel overlays the output.
@@ -203,3 +211,10 @@ The host must run callbacks while `is_jukebox()` is true; the SDL3 host resumes
 its paused device for this purpose. Callback code never waits for the control
 mutex. Multiple selections before the callback receives them select the last
 code.
+
+The pause menu includes video, audio, jukebox, arcade DIPs and optional
+enhancements. Settings persist immediately. Gameplay enhancements
+`fix_ghost_names`, `skip_intro`, `world_select` default to false and are never
+applied by headless or oracle dispatchers. `rumble` defaults to true.
+Stage selection starts a fresh practice game and freezes the persisted EEPROM
+until application exit. No practice high scores reach the saved board image.
