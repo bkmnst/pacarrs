@@ -1,0 +1,16 @@
+[package]
+name = "ncv2-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ncv2-rom = { path = "../ncv2-rom" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+ncv2-h8-oracle = { path = "../ncv2-h8-oracle" }

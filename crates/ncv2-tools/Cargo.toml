@@ -1,0 +1,17 @@
+[package]
+name = "ncv2-tools"
+description = "Developer tools: ROM verification and inspection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1.0.104"
+ncv2-graphics = { version = "0.1.0", path = "../ncv2-graphics" }
+ncv2-rom = { version = "0.1.0", path = "../ncv2-rom" }
+png = "0.18.1"
+
+[lints]
+workspace = true

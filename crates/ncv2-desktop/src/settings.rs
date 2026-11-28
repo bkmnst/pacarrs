@@ -1,0 +1,160 @@
+//! Portable user settings beside the application.
+
+use std::path::{Path, PathBuf};
+
+use ncv2_input::Bindings;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// ROM zip or directory; `None` uses `./roms` (Pac-Man Arrangement also
+    /// searches beside its executable).
+    pub rom_path: Option<PathBuf>,
+    pub fullscreen: bool,
+    pub vsync: bool,
+    pub aspect_mode: String,
+    pub scaling: String,
+    pub rotation: u16,
+    pub scanlines: f32,
+    pub bezel_path: Option<PathBuf>,
+    pub stick_mode: ncv2_input::StickMode,
+    pub stick_deadzone: f32,
+    /// Only scale by whole multiples (sharp pixels, may letterbox more).
+    pub integer_scaling: bool,
+    /// Initial window size as a multiple of the 224x288 display.
+    pub window_scale: u32,
+    pub audio: bool,
+    pub bindings: Bindings,
+    /// Operator free-play option applied when a game window opens.
+    pub free_play: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            rom_path: None,
+            fullscreen: false,
+            vsync: !cfg!(target_os = "macos"),
+            aspect_mode: "crt_3_4".into(),
+            scaling: "integer".into(),
+            rotation: 90,
+            scanlines: 0.0,
+            bezel_path: None,
+            stick_mode: ncv2_input::StickMode::FourWay,
+            stick_deadzone: 0.35,
+            integer_scaling: true,
+            window_scale: 3,
+            audio: true,
+            bindings: Bindings::default(),
+            free_play: true,
+        }
+    }
+}
+
+impl Settings {
+    /// Beside the executable, or outside its macOS `.app` bundle.
+    pub fn default_path() -> Option<PathBuf> {
+        let executable = std::env::current_exe().ok()?;
+        Some(data_directory(&executable)?.join("settings.toml"))
+    }
+
+    /// Load settings; a missing file yields defaults.  A malformed file is
+    /// reported and replaced by defaults, and the returned flag is `false` so
+    /// the caller does not overwrite the user's file.
+    pub fn load(path: &Path) -> (Settings, bool) {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match toml::from_str(&text) {
+                Ok(settings) => (settings, true),
+                Err(e) => {
+                    eprintln!("warning: ignoring malformed {}: {e}", path.display());
+                    (Settings::default(), false)
+                }
+            },
+            Err(_) => (Settings::default(), true),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, toml::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+fn data_directory(executable: &Path) -> Option<&Path> {
+    let directory = executable.parent()?;
+    if directory.file_name().is_some_and(|name| name == "MacOS")
+        && let Some(contents) = directory.parent()
+        && contents.file_name().is_some_and(|name| name == "Contents")
+        && let Some(bundle) = contents.parent()
+        && bundle
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    {
+        return bundle.parent();
+    }
+    Some(directory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_paths_stay_outside_the_bundle_and_ignore_working_directory() {
+        assert_eq!(
+            data_directory(Path::new(
+                "/games/Pac-Man Arrangement.app/Contents/MacOS/pacman-arrangement"
+            )),
+            Some(Path::new("/games"))
+        );
+        assert_eq!(
+            data_directory(Path::new(
+                "/games/Pac-Man Arrangement.APP/Contents/MacOS/pacman-arrangement"
+            )),
+            Some(Path::new("/games"))
+        );
+        assert_eq!(
+            data_directory(Path::new("/games/pacman-arrangement")),
+            Some(Path::new("/games"))
+        );
+        assert_eq!(
+            data_directory(Path::new("/games/not-a-bundle.app/bin/pacman-arrangement")),
+            Some(Path::new("/games/not-a-bundle.app/bin"))
+        );
+    }
+
+    #[test]
+    fn vsync_defaults_are_platform_specific_and_explicit_values_win() {
+        let default = !cfg!(target_os = "macos");
+        assert_eq!(Settings::default().vsync, default);
+        assert_eq!(toml::from_str::<Settings>("").unwrap().vsync, default);
+        for value in [true, false] {
+            let settings: Settings = toml::from_str(&format!("vsync = {value}")).unwrap();
+            assert_eq!(settings.vsync, value);
+            let saved = toml::to_string(&settings).unwrap();
+            assert_eq!(toml::from_str::<Settings>(&saved).unwrap().vsync, value);
+        }
+    }
+
+    #[test]
+    fn round_trip_and_partial_files() {
+        let path = std::env::temp_dir().join(format!("ncv2-settings-{}.toml", std::process::id()));
+        let settings = Settings {
+            fullscreen: true,
+            window_scale: 2,
+            ..Default::default()
+        };
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), (settings, true));
+        std::fs::write(&path, "fullscreen = true\n").unwrap();
+        let (partial, _) = Settings::load(&path);
+        assert!(partial.fullscreen && partial.integer_scaling);
+        std::fs::write(&path, "fullscreen = [").unwrap();
+        assert_eq!(Settings::load(&path), (Settings::default(), false));
+        std::fs::remove_file(&path).unwrap();
+    }
+}

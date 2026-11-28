@@ -1,0 +1,31 @@
+[package]
+name = "ncv2-sdl3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sdl3 = "0.22"
+anyhow = "1"
+bytemuck = "1"
+png = "0.18.1"
+ncv2-audio = { path = "../ncv2-audio" }
+ncv2-input = { path = "../ncv2-input" }
+ncv2-graphics = { path = "../ncv2-graphics" }
+
+[dev-dependencies]
+ncv2-rom = { path = "../ncv2-rom" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSObject", "NSString", "NSProcessInfo"] }
+
+[features]
+default = ["build-from-source"]
+build-from-source = ["sdl3/build-from-source", "sdl3/static-link"]
+
+[lints.rust]
+unsafe_code = "warn"
+missing_debug_implementations = "warn"

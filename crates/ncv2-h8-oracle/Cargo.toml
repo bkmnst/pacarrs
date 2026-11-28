@@ -1,0 +1,24 @@
+[package]
+name = "ncv2-h8-oracle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Development-only ND-1 sound MCU oracle"
+
+[dependencies]
+ncv2-audio = { path = "../ncv2-audio" }
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+ncv2-rom = { path = "../ncv2-rom" }
+
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

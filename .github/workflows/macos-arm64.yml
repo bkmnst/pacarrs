@@ -1,0 +1,82 @@
+name: macOS ARM64 SDL3 build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Apple Silicon runner
+        run: test "$(uname -m)" = arm64
+      - name: Verify modern macOS SDK
+        run: |
+          xcodebuild -version
+          sdk_version=$(xcrun --sdk macosx --show-sdk-version)
+          test "${sdk_version%%.*}" -ge 26
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+          components: clippy
+      - name: Check macOS-specific frontend code
+        run: cargo clippy --release --locked --target aarch64-apple-darwin -p ncv2-sdl3 --lib -- -D warnings
+      - name: Build SDL3 frontend
+        run: cargo build --release --locked --target aarch64-apple-darwin -p pacman-arrangement --no-default-features --features sdl3 --bin pacman-arrangement
+      - name: Package application
+        shell: bash
+        run: |
+          app="dist/Pac-Man Arrangement.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/aarch64-apple-darwin/release/pacman-arrangement "$app/Contents/MacOS/"
+          cp crates/pacman-arrangement/assets/icon/pacman-arrangement.icns "$app/Contents/Resources/"
+          python3 - <<'PY'
+          import os, pathlib, plistlib
+          info = {
+              "CFBundleName": "Pac-Man Arrangement",
+              "CFBundleDisplayName": "Pac-Man Arrangement",
+              "CFBundleIdentifier": "rs.ncv2.pacman-arrangement",
+              "CFBundleExecutable": "pacman-arrangement",
+              "CFBundleIconFile": "pacman-arrangement",
+              "CFBundlePackageType": "APPL",
+              "CFBundleShortVersionString": "0.1.0",
+              "CFBundleVersion": os.environ["GITHUB_RUN_NUMBER"],
+              "LSMinimumSystemVersion": "11.0",
+              "LSApplicationCategoryType": "public.app-category.arcade-games",
+              "NSHighResolutionCapable": True,
+          }
+          pathlib.Path("dist/Pac-Man Arrangement.app/Contents/Info.plist").write_bytes(plistlib.dumps(info))
+          PY
+          cp LICENSE THIRD-PARTY-NOTICES.md crates/pacman-arrangement/PLAYING.md dist/
+          cp docs/frontend.md dist/SDL3.md
+          printf '%s\n' "$GITHUB_SHA" > dist/BUILD-COMMIT.txt
+          plutil -lint "$app/Contents/Info.plist"
+          file "$app/Contents/MacOS/pacman-arrangement"
+          lipo "$app/Contents/MacOS/pacman-arrangement" -verify_arch arm64
+          xcrun vtool -show-build "$app/Contents/MacOS/pacman-arrangement" | tee dist/BUILD-SDK.txt
+          python3 - <<'PYSDK'
+          import pathlib, re
+          sdk = re.search(r"^\s*sdk\s+(\d+)", pathlib.Path("dist/BUILD-SDK.txt").read_text(), re.MULTILINE)
+          assert sdk and int(sdk.group(1)) >= 26, "executable must link against macOS SDK 26 or newer"
+          PYSDK
+          otool -L "$app/Contents/MacOS/pacman-arrangement"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          ditto -c -k --keepParent dist pacman-arrangement-sdl3-macos-arm64.zip
+          shasum -a 256 pacman-arrangement-sdl3-macos-arm64.zip > pacman-arrangement-sdl3-macos-arm64.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pacman-arrangement-stage1-sdl3-macos-arm64
+          path: |
+            pacman-arrangement-sdl3-macos-arm64.zip
+            pacman-arrangement-sdl3-macos-arm64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14

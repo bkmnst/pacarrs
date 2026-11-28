@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pac-Man Arrangement
+Comment=Native Pac-Man Arrangement (Namco Classic Collection Vol. 2)
+Exec=pacman-arrangement
+Icon=pacman-arrangement
+Terminal=false
+Categories=Game;ArcadeGame;
+StartupWMClass=pacman-arrangement

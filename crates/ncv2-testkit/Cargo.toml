@@ -1,0 +1,17 @@
+[package]
+name = "ncv2-testkit"
+description = "Development-only harness: runs the original program on the oracle next to native code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ncv2-core = { path = "../ncv2-core" }
+ncv2-graphics = { path = "../ncv2-graphics" }
+ncv2-oracle = { path = "../ncv2-oracle" }
+ncv2-rom = { path = "../ncv2-rom" }
+
+[lints]
+workspace = true

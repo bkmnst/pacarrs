@@ -1,0 +1,17 @@
+[package]
+name = "ncv2-graphics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror = "2.0.21"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+ncv2-rom = { path = "../ncv2-rom" }
+png = "0.18.1"

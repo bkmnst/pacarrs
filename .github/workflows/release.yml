@@ -1,0 +1,111 @@
+name: Release
+
+# Push a tag such as v0.1.0 to build Pac-Man Arrangement for every platform
+# and publish the archives as a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+          - os: windows-latest
+            target: windows-x86_64
+          - os: macos-latest
+            target: macos-arm64
+          # Standard Intel runners have no floating -latest label.
+          - os: macos-26-intel
+            target: macos-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux audio/gamepad development files
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev pkg-config cmake libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev
+      - run: cargo build --release --locked -p pacman-arrangement --bin pacman-arrangement
+      - name: Package
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          name=pacman-arrangement-$version-${{ matrix.target }}
+          icons=crates/pacman-arrangement/assets/icon
+          mkdir -p "dist/$name"
+          cp LICENSE THIRD-PARTY-NOTICES.md crates/pacman-arrangement/PLAYING.md "dist/$name/"
+          case "${{ runner.os }}" in
+            Linux)
+              cp target/release/pacman-arrangement "dist/$name/"
+              cp crates/pacman-arrangement/assets/linux/pacman-arrangement.desktop "dist/$name/"
+              cp "$icons/icon-256.png" "dist/$name/pacman-arrangement.png"
+              tar -C dist -czf "dist/$name.tar.gz" "$name"
+              ;;
+            Windows)
+              cp target/release/pacman-arrangement.exe "dist/$name/"
+              (cd dist && 7z a "$name.zip" "$name" >/dev/null)
+              ;;
+            macOS)
+              app="dist/$name/Pac-Man Arrangement.app"
+              mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+              cp target/release/pacman-arrangement "$app/Contents/MacOS/"
+              cp "$icons/pacman-arrangement.icns" "$app/Contents/Resources/"
+              cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Pac-Man Arrangement</string>
+            <key>CFBundleDisplayName</key><string>Pac-Man Arrangement</string>
+            <key>CFBundleIdentifier</key><string>rs.ncv2.pacman-arrangement</string>
+            <key>CFBundleExecutable</key><string>pacman-arrangement</string>
+            <key>CFBundleIconFile</key><string>pacman-arrangement</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$version</string>
+            <key>CFBundleVersion</key><string>$version</string>
+            <key>LSApplicationCategoryType</key><string>public.app-category.arcade-games</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+              plutil -lint "$app/Contents/Info.plist"
+              codesign --force --deep --sign - "$app"
+              ditto -c -k --keepParent "dist/$name" "dist/$name.zip"
+              ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v v="$version" '
+            /^## / { on = index($0, "[" v "]") > 0; next }
+            on' CHANGELOG.md > notes.md
+          test -s notes.md
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md

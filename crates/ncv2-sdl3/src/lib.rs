@@ -1,0 +1,827 @@
+//! SDL3 native texture frontend.
+mod activity;
+mod diagnostics;
+mod timing;
+use anyhow::{Result, anyhow, ensure};
+use ncv2_audio::playback::{AudioBuffer, Playback};
+use ncv2_audio::realtime::RealtimeEngine;
+use ncv2_input::{Action, CabinetInputs};
+use sdl3::{
+    audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream},
+    event::Event,
+    keyboard::Keycode,
+    pixels::PixelFormat,
+    render::FRect,
+};
+
+enum Audio {
+    Silent,
+    Queued(Box<Playback>),
+    Realtime(Box<RealtimeEngine>),
+}
+impl AudioCallback<i16> for Audio {
+    fn callback(&mut self, stream: &mut AudioStream, requested: i32) {
+        let mut samples = [0i16; 1024];
+        let mut remaining = requested.max(0) as usize;
+        while remaining > 0 {
+            let count = remaining.min(samples.len()) & !1;
+            if count == 0 {
+                break;
+            }
+            match self {
+                Self::Silent => samples[..count].fill(0),
+                Self::Queued(playback) => playback.fill_interleaved(&mut samples[..count]),
+                Self::Realtime(engine) => engine.fill_interleaved(&mut samples[..count]),
+            }
+            if stream.put_data_i16(&samples[..count]).is_err() {
+                break;
+            }
+            remaining -= count;
+        }
+    }
+}
+
+// Pause the SDL device before its callback owner is destroyed on any exit,
+// including a game-step error. The callback never outlives its owned engine.
+struct DeviceAudio(sdl3::audio::AudioStreamWithCallback<Audio>);
+impl std::ops::Deref for DeviceAudio {
+    type Target = sdl3::audio::AudioStreamWithCallback<Audio>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for DeviceAudio {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+impl Drop for DeviceAudio {
+    fn drop(&mut self) {
+        let _ = self.0.pause();
+    }
+}
+
+/// Host callbacks keep the frontend independent of a particular game.
+pub trait Game {
+    /// Advance one frame and return its duration on the emulated board.
+    fn step(&mut self, inputs: CabinetInputs) -> Result<std::time::Duration>;
+    fn render(&mut self, pixels: &mut [u32]);
+    fn drain_audio(&mut self) -> Vec<[i16; 2]>;
+    /// Native live games can transfer a booted H8/C352 to the device. Replays
+    /// and hybrid dispatchers keep the deterministic queued path by default.
+    fn take_realtime_audio(&mut self, _output_rate: f64) -> Option<RealtimeEngine> {
+        None
+    }
+}
+
+fn render_locked(game: &mut impl Game, bytes: &mut [u8], pitch: usize) -> Result<()> {
+    ensure!(
+        pitch >= 288 * 4 && pitch % 4 == 0,
+        "unsupported SDL texture pitch {pitch}"
+    );
+    let pixels: &mut [u32] = bytemuck::try_cast_slice_mut(bytes).map_err(|e| anyhow!("{e}"))?;
+    ensure!(pixels.len() >= (pitch / 4) * 224, "short SDL texture lock");
+    game.render(&mut pixels[..288 * 224]);
+    // GPU staging textures may pad rows. Expand backwards inside the
+    // locked texture so no intermediate frame allocation is needed.
+    if pitch != 288 * 4 {
+        for y in (1..224).rev() {
+            pixels.copy_within(y * 288..(y + 1) * 288, y * (pitch / 4));
+        }
+    }
+    Ok(())
+}
+
+/// SDL's wrapper does not yet expose SDL_SetRenderVSync.
+#[allow(unsafe_code)]
+fn configure_vsync(canvas: &sdl3::render::WindowCanvas, enabled: bool) -> Result<()> {
+    // This renderer stays alive for the call and all changes run on its video
+    // thread. VSync alone owns host pacing when enabled.
+    let success = unsafe {
+        if enabled {
+            sdl3::sys::render::SDL_SetRenderVSync(canvas.raw(), -1)
+                || sdl3::sys::render::SDL_SetRenderVSync(canvas.raw(), 1)
+        } else {
+            sdl3::sys::render::SDL_SetRenderVSync(canvas.raw(), 0)
+        }
+    };
+    ensure!(success, "cannot change VSync: {}", sdl3::get_error());
+    Ok(())
+}
+
+/// Platform display and control preferences.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub screenshots: std::path::PathBuf,
+    pub bezel_path: Option<std::path::PathBuf>,
+    pub rotation: u16,
+    pub square_pixels: bool,
+    pub smooth: bool,
+    pub scanlines: f32,
+    pub fullscreen: bool,
+    pub vsync: bool,
+    pub stick_mode: ncv2_input::StickMode,
+    pub stick_deadzone: f32,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            screenshots: "screenshots".into(),
+            bezel_path: None,
+            rotation: 90,
+            square_pixels: false,
+            smooth: false,
+            scanlines: 0.0,
+            fullscreen: false,
+            vsync: !cfg!(target_os = "macos"),
+            stick_mode: ncv2_input::StickMode::FourWay,
+            stick_deadzone: 0.35,
+        }
+    }
+}
+
+/// Run a native 288x224 streaming texture, rotated by SDL at presentation.
+pub fn run(
+    game: &mut impl Game,
+    title: &str,
+    audio_enabled: bool,
+    settings: &Settings,
+) -> Result<()> {
+    ensure!(
+        matches!(settings.rotation, 0 | 90 | 180 | 270),
+        "rotation must be 0, 90, 180 or 270"
+    );
+    let sdl = sdl3::init().map_err(|e| anyhow!("{e}"))?;
+    let video = sdl.video().map_err(|e| anyhow!("{e}"))?;
+    #[cfg(target_os = "macos")]
+    sdl3::hint::set("SDL_VIDEO_MAC_FULLSCREEN_SPACES", "0");
+    let window = video
+        .window(title, 672, 864)
+        .high_pixel_density()
+        .resizable()
+        .build()?;
+    #[cfg(target_os = "macos")]
+    let mut canvas = sdl3::render::create_renderer(window, Some(c"metal"))?;
+    #[cfg(not(target_os = "macos"))]
+    let mut canvas = sdl3::render::create_renderer(window, None)?;
+    let mut vsync = settings.vsync;
+    configure_vsync(&canvas, vsync)?;
+    // The SDL wrapper does not expose SDL_GetRendererName yet. The returned
+    // string is SDL-owned and valid for the lifetime of this renderer.
+    #[allow(unsafe_code)]
+    let renderer = unsafe {
+        let name = sdl3::sys::render::SDL_GetRendererName(canvas.raw());
+        if name.is_null() {
+            "unknown".to_owned()
+        } else {
+            std::ffi::CStr::from_ptr(name)
+                .to_string_lossy()
+                .into_owned()
+        }
+    };
+    let creator = canvas.texture_creator();
+    let make_texture = || -> Result<_> {
+        let mut texture = creator.create_texture_streaming(PixelFormat::ARGB8888, 288, 224)?;
+        texture.set_blend_mode(sdl3::render::BlendMode::None);
+        texture.set_scale_mode(if settings.smooth {
+            sdl3::render::ScaleMode::Linear
+        } else {
+            sdl3::render::ScaleMode::Nearest
+        });
+        Ok(texture)
+    };
+    // Alternate native textures so the CPU does not immediately overwrite the
+    // texture most recently queued for display. No frame-sized CPU copy.
+    let mut textures = [make_texture()?, make_texture()?];
+    let mut texture_index = 0usize;
+    let mut scanlines = creator.create_texture_streaming(PixelFormat::ARGB8888, 1, 288)?;
+    scanlines.set_blend_mode(sdl3::render::BlendMode::Blend);
+    scanlines.with_lock(None, |bytes, pitch| {
+        bytes.fill(0);
+        let alpha = (settings.scanlines.clamp(0.0, 1.0) * 255.0) as u32;
+        for y in (1..288).step_by(2) {
+            bytes[y * pitch..y * pitch + 4].copy_from_slice(&(alpha << 24).to_ne_bytes());
+        }
+    })?;
+    let mut bezel = None;
+    if let Some(path) = &settings.bezel_path {
+        let mut decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path)?));
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = decoder.read_info()?;
+        let mut data = vec![
+            0;
+            reader
+                .output_buffer_size()
+                .ok_or_else(|| anyhow!("PNG too large"))?
+        ];
+        let info = reader.next_frame(&mut data)?;
+        let rgba: Vec<u8> = match info.color_type {
+            png::ColorType::Rgba => data[..info.buffer_size()].to_vec(),
+            png::ColorType::Grayscale => data[..info.buffer_size()]
+                .iter()
+                .flat_map(|&v| [v, v, v, 255])
+                .collect(),
+            png::ColorType::GrayscaleAlpha => data[..info.buffer_size()]
+                .chunks_exact(2)
+                .flat_map(|p| [p[0], p[0], p[0], p[1]])
+                .collect(),
+            png::ColorType::Rgb => data[..info.buffer_size()]
+                .chunks_exact(3)
+                .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
+                .collect(),
+            _ => return Err(anyhow!("bezel must be an RGB or RGBA PNG")),
+        };
+        let mut tex =
+            creator.create_texture_streaming(PixelFormat::RGBA32, info.width, info.height)?;
+        tex.update(None, &rgba, info.width as usize * 4)?;
+        tex.set_blend_mode(sdl3::render::BlendMode::Blend);
+        bezel = Some(tex);
+    }
+    let gamepads = sdl.gamepad().map_err(|e| anyhow!("{e}"))?;
+    let mut pads = Vec::new();
+    for id in gamepads.gamepads()?.into_iter().take(2) {
+        if let Ok(pad) = gamepads.open(id) {
+            pads.push((pads.len(), pad));
+        }
+    }
+    let mut gates = [
+        ncv2_input::StickGate::default(),
+        ncv2_input::StickGate::default(),
+    ];
+    let mut events = sdl.event_pump().map_err(|e| anyhow!("{e}"))?;
+    let mut buffer = None;
+    let mut realtime = None;
+    let mut stream = if audio_enabled {
+        let start = || -> Result<_> {
+            let audio = sdl.audio().map_err(|e| anyhow!("{e}"))?;
+            let spec = AudioSpec {
+                freq: Some(48_000),
+                channels: Some(2),
+                format: Some(AudioFormat::s16_sys()),
+            };
+            Ok(DeviceAudio(
+                audio.open_playback_stream(&spec, Audio::Silent)?,
+            ))
+        };
+        match start() {
+            Ok(stream) => Some(stream),
+            Err(error) => {
+                eprintln!("audio disabled: {error:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(stream) = &mut stream {
+        {
+            let mut callback = stream
+                .lock()
+                .ok_or_else(|| anyhow!("cannot lock audio stream"))?;
+            if let Some(engine) = game.take_realtime_audio(48_000.0) {
+                realtime = Some(engine.control());
+                *callback = Audio::Realtime(Box::new(engine));
+            } else {
+                let queue = AudioBuffer::default();
+                *callback = Audio::Queued(Box::new(Playback::new(queue.clone(), 48_000.0)));
+                buffer = Some(queue);
+            }
+        }
+        // If resume fails after ownership transfer, stop the session rather
+        // than leave the game attached to an audio engine that cannot run.
+        stream.resume()?;
+    }
+    let audio_backend = if realtime.is_some() {
+        "device_h8"
+    } else if stream.is_some() {
+        "queued"
+    } else {
+        "disabled"
+    };
+    eprintln!("audio: {audio_backend}");
+    let mut device_paused = false;
+    let mouse = sdl.mouse();
+    let mut cursor_visible = mouse.is_cursor_showing();
+    let mut game_activity = activity::GameActivity::new();
+    game_activity.set_active(true);
+    let mut inputs = CabinetInputs::default();
+    let mut paused = false;
+    let mut fullscreen = settings.fullscreen;
+    canvas.window_mut().set_fullscreen(fullscreen)?;
+    let mut mouse_activity = std::time::Instant::now();
+    let mut clock = timing::FrameClock::new(std::time::Instant::now());
+    eprintln!(
+        "video: SDL3 renderer={renderer}, vsync={vsync}, game_hz={:.5}",
+        clock.rate()
+    );
+    let mut diagnostics = if std::env::var_os("NCV2_PERF").is_some_and(|v| v != "0") {
+        let path = settings.screenshots.with_file_name("performance.csv");
+        eprintln!("performance log: {}", path.display());
+        Some(diagnostics::Diagnostics::open(
+            &path,
+            &renderer,
+            vsync,
+            clock.rate(),
+            audio_backend,
+        )?)
+    } else {
+        None
+    };
+    let mut previous_present = std::time::Instant::now();
+    let mut texture_ready = false;
+    'running: loop {
+        let start = std::time::Instant::now();
+        for event in events.poll_iter() {
+            match event {
+                Event::Window {
+                    win_event: sdl3::event::WindowEvent::FocusLost,
+                    ..
+                } => {
+                    inputs = CabinetInputs::default();
+                }
+                Event::KeyDown {
+                    keycode: Some(Keycode::Return),
+                    keymod,
+                    repeat: false,
+                    ..
+                } if keymod
+                    .intersects(sdl3::keyboard::Mod::LALTMOD | sdl3::keyboard::Mod::RALTMOD) =>
+                {
+                    fullscreen = !fullscreen;
+                    canvas.window_mut().set_fullscreen(fullscreen)?;
+                }
+                Event::MouseMotion { .. } => {
+                    mouse_activity = std::time::Instant::now();
+                }
+                Event::GamepadRemoved { .. } => {
+                    pads.retain(|(_, pad)| pad.connected());
+                }
+                Event::GamepadAdded { which, .. } => {
+                    pads.retain(|(_, pad)| pad.connected());
+                    if !pads.iter().any(|(_, pad)| pad.id().ok() == Some(which))
+                        && let Some(player) =
+                            (0..2).find(|slot| !pads.iter().any(|(player, _)| player == slot))
+                        && let Ok(pad) = gamepads.open(which)
+                    {
+                        gates[player] = ncv2_input::StickGate::default();
+                        pads.push((player, pad));
+                    }
+                }
+                Event::Quit { .. } => break 'running,
+                Event::KeyDown {
+                    keycode: Some(Keycode::F9),
+                    repeat: false,
+                    ..
+                } => {
+                    configure_vsync(&canvas, !vsync)?;
+                    vsync = !vsync;
+                    if let Some(log) = &mut diagnostics {
+                        log.change_vsync(vsync)?;
+                    } else {
+                        let path = settings.screenshots.with_file_name("performance.csv");
+                        diagnostics = Some(diagnostics::Diagnostics::open(
+                            &path,
+                            &renderer,
+                            vsync,
+                            clock.rate(),
+                            audio_backend,
+                        )?);
+                        eprintln!("performance log: {}", path.display());
+                    }
+                    eprintln!("VSync: {vsync}");
+                    canvas.window_mut().set_title(&if vsync {
+                        title.to_owned()
+                    } else {
+                        format!("{title} (VSync off)")
+                    })?;
+                }
+                Event::KeyDown {
+                    keycode: Some(Keycode::F12),
+                    repeat: false,
+                    ..
+                } => {
+                    std::fs::create_dir_all(&settings.screenshots)?;
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_millis();
+                    let mut pixels = vec![0; 288 * 224];
+                    game.render(&mut pixels);
+                    let native = ncv2_graphics::Frame {
+                        width: 288,
+                        height: 224,
+                        pixels,
+                    };
+                    let mut frame = native;
+                    for _ in 0..settings.rotation / 90 {
+                        frame = frame.rotate_cw();
+                    }
+                    let rgb: Vec<u8> = frame
+                        .pixels
+                        .iter()
+                        .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8])
+                        .collect();
+                    let file = std::fs::File::create(
+                        settings.screenshots.join(format!("pacman-{stamp}.png")),
+                    )?;
+                    let mut encoder =
+                        png::Encoder::new(file, frame.width as u32, frame.height as u32);
+                    encoder.set_color(png::ColorType::Rgb);
+                    encoder.set_depth(png::BitDepth::Eight);
+                    encoder.write_header()?.write_image_data(&rgb)?;
+                }
+                Event::KeyDown {
+                    keycode: Some(Keycode::Q),
+                    ..
+                } => break 'running,
+                Event::KeyDown {
+                    keycode: Some(Keycode::Escape),
+                    repeat: false,
+                    ..
+                } => {
+                    paused = !paused;
+                    game_activity.set_active(!paused);
+                    clock.reset(std::time::Instant::now());
+                    if let Some(control) = &realtime {
+                        control.set_paused(paused);
+                        if !paused && let Some(stream) = &stream {
+                            stream.resume()?;
+                            device_paused = false;
+                        }
+                    } else if let Some(stream) = &stream {
+                        if paused {
+                            stream.pause()?;
+                        } else {
+                            stream.resume()?;
+                        }
+                    }
+                }
+                Event::KeyDown {
+                    keycode: Some(Keycode::F11),
+                    repeat: false,
+                    ..
+                } => {
+                    fullscreen = !fullscreen;
+                    canvas.window_mut().set_fullscreen(fullscreen)?;
+                }
+                Event::KeyDown {
+                    keycode: Some(key), ..
+                }
+                | Event::KeyUp {
+                    keycode: Some(key), ..
+                } => {
+                    let down = matches!(event, Event::KeyDown { .. });
+                    let action = match key {
+                        Keycode::Up => Some(Action::P1Up),
+                        Keycode::Down => Some(Action::P1Down),
+                        Keycode::Left => Some(Action::P1Left),
+                        Keycode::Right => Some(Action::P1Right),
+                        Keycode::_1 => Some(Action::P1Start),
+                        Keycode::_2 => Some(Action::P2Start),
+                        Keycode::_5 => Some(Action::Coin1),
+                        Keycode::_6 => Some(Action::Coin2),
+                        _ => None,
+                    };
+                    if let Some(action) = action {
+                        inputs.set(action, down);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let want_cursor = !fullscreen && mouse_activity.elapsed().as_secs() < 2;
+        if want_cursor != cursor_visible {
+            mouse.show_cursor(want_cursor);
+            cursor_visible = want_cursor;
+        }
+        pads.retain(|(_, pad)| pad.connected());
+        let mut cabinet = inputs;
+        for &(player, ref pad) in &pads {
+            use sdl3::gamepad::{Axis, Button};
+            let [x, y] = gates[player].update(
+                f32::from(pad.axis(Axis::LeftX)) / 32768.0,
+                f32::from(pad.axis(Axis::LeftY)) / 32768.0,
+                settings.stick_mode,
+                settings.stick_deadzone,
+            );
+            let actions = if player == 0 {
+                [
+                    Action::P1Left,
+                    Action::P1Right,
+                    Action::P1Up,
+                    Action::P1Down,
+                    Action::P1Start,
+                    Action::Coin1,
+                ]
+            } else {
+                [
+                    Action::P2Left,
+                    Action::P2Right,
+                    Action::P2Up,
+                    Action::P2Down,
+                    Action::P2Start,
+                    Action::Coin2,
+                ]
+            };
+            for (action, down) in actions.into_iter().zip([
+                x < 0 || pad.button(Button::DPadLeft),
+                x > 0 || pad.button(Button::DPadRight),
+                y < 0 || pad.button(Button::DPadUp),
+                y > 0 || pad.button(Button::DPadDown),
+                pad.button(Button::Start),
+                pad.button(Button::Back),
+            ]) {
+                cabinet.set(action, down || inputs.is_down(action));
+            }
+        }
+        if paused
+            && !device_paused
+            && realtime.as_ref().is_some_and(|control| control.is_silent())
+            && let Some(stream) = &stream
+        {
+            stream.pause()?;
+            device_paused = true;
+        }
+        let now = std::time::Instant::now();
+        let steps = if paused {
+            clock.pause(now);
+            0
+        } else {
+            clock.steps_due(now)
+        };
+        if steps == 0 && !paused && clock.sleep_delay(vsync, paused, now).is_some() {
+            clock.wait(vsync, paused);
+            continue;
+        }
+        let step_start = std::time::Instant::now();
+        let mut board_time = std::time::Duration::ZERO;
+        for _ in 0..steps {
+            board_time += game.step(cabinet)?;
+            if let Some(buffer) = &buffer {
+                buffer.push(game.drain_audio());
+            } else if realtime.is_none() {
+                drop(game.drain_audio());
+            }
+        }
+        if steps > 0 {
+            clock.complete_steps(board_time, steps);
+            if let Some(log) = &mut diagnostics {
+                log.change_game_rate(clock.rate())?;
+            }
+        }
+        let step_time = step_start.elapsed();
+        let upload_start = std::time::Instant::now();
+        if steps > 0 || !texture_ready {
+            let next = if texture_ready {
+                texture_index ^ 1
+            } else {
+                texture_index
+            };
+            textures[next].with_lock(None, |bytes, pitch| render_locked(game, bytes, pitch))??;
+            texture_index = next;
+            texture_ready = true;
+        }
+        let upload_time = upload_start.elapsed();
+        let present_start = std::time::Instant::now();
+        let (w, h) = canvas.output_size()?;
+        if w == 0 || h == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(16));
+            continue;
+        }
+        let vertical = settings.rotation % 180 == 90;
+        let aspect = if settings.square_pixels {
+            224.0 / 288.0
+        } else {
+            3.0 / 4.0
+        };
+        let aspect = if vertical { aspect } else { 1.0 / aspect };
+        let mut height = (h as f32).min(w as f32 / aspect);
+        let native_height = if vertical { 288.0 } else { 224.0 };
+        if !settings.smooth && height >= native_height {
+            height = (height / native_height).floor() * native_height;
+        }
+        let width = height * aspect;
+        let (rw, rh) = if vertical {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
+        canvas.clear();
+        canvas.copy_ex(
+            &textures[texture_index],
+            None,
+            FRect::new((w as f32 - rw) / 2.0, (h as f32 - rh) / 2.0, rw, rh),
+            f64::from(settings.rotation),
+            None,
+            false,
+            false,
+        )?;
+        if settings.scanlines > 0.0 {
+            canvas.copy(
+                &scanlines,
+                None,
+                FRect::new(
+                    (w as f32 - width) / 2.0,
+                    (h as f32 - height) / 2.0,
+                    width,
+                    height,
+                ),
+            )?;
+        }
+        if let Some(bezel) = &bezel {
+            canvas.copy(bezel, None, None)?;
+        }
+        canvas.present();
+        let present_time = present_start.elapsed();
+        let now = std::time::Instant::now();
+        let interval = now.saturating_duration_since(previous_present);
+        previous_present = now;
+        if let Some(diagnostics) = &mut diagnostics {
+            diagnostics.record(
+                std::time::Instant::now(),
+                (w, h),
+                diagnostics::Sample {
+                    steps,
+                    step: step_time,
+                    upload: upload_time,
+                    present: present_time,
+                    frame: start.elapsed(),
+                    interval,
+                    late: u32::from(interval.as_secs_f64() * clock.rate() > 1.5),
+                    audio: realtime
+                        .as_ref()
+                        .map(|control| control.stats())
+                        .or_else(|| buffer.as_ref().map(AudioBuffer::stats))
+                        .unwrap_or_default(),
+                },
+            )?;
+        }
+        clock.wait(vsync, paused);
+    }
+    if let Some(diagnostics) = &mut diagnostics {
+        diagnostics.flush(std::time::Instant::now())?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    static SDL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[test]
+    fn padded_texture_rows_preserve_native_pixels() {
+        struct Pattern;
+        impl Game for Pattern {
+            fn step(&mut self, _: CabinetInputs) -> Result<std::time::Duration> {
+                Ok(std::time::Duration::from_secs_f64(1.0 / 60.0))
+            }
+            fn render(&mut self, pixels: &mut [u32]) {
+                for (i, pixel) in pixels.iter_mut().enumerate() {
+                    *pixel = 0xff00_0000 | i as u32;
+                }
+            }
+            fn drain_audio(&mut self) -> Vec<[i16; 2]> {
+                Vec::new()
+            }
+        }
+        for stride in [288, 320] {
+            let mut pixels = vec![0u32; stride * 224];
+            render_locked(
+                &mut Pattern,
+                bytemuck::cast_slice_mut(&mut pixels),
+                stride * 4,
+            )
+            .unwrap();
+            for y in 0..224 {
+                for x in 0..288 {
+                    assert_eq!(pixels[y * stride + x], 0xff00_0000 | (y * 288 + x) as u32);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_renderer_runs_with_dummy_video() {
+        let _guard = SDL_TEST.lock().unwrap();
+        struct Frames {
+            steps: usize,
+            renders: usize,
+        }
+        impl Game for Frames {
+            fn step(&mut self, _: CabinetInputs) -> Result<std::time::Duration> {
+                self.steps += 1;
+                if self.steps == 4 {
+                    return Err(anyhow!("finished"));
+                }
+                Ok(std::time::Duration::from_secs_f64(1.0 / 60.0))
+            }
+            fn render(&mut self, pixels: &mut [u32]) {
+                assert_eq!(pixels.len(), 288 * 224);
+                pixels.fill(0xff12_3456);
+                self.renders += 1;
+            }
+            fn drain_audio(&mut self) -> Vec<[i16; 2]> {
+                Vec::new()
+            }
+        }
+        for vsync in [true, false] {
+            sdl3::hint::set("SDL_VIDEO_DRIVER", "dummy");
+            let mut game = Frames {
+                steps: 0,
+                renders: 0,
+            };
+            let start = std::time::Instant::now();
+            let result = run(
+                &mut game,
+                "SDL smoke",
+                false,
+                &Settings {
+                    vsync,
+                    ..Settings::default()
+                },
+            );
+            assert_eq!(result.unwrap_err().to_string(), "finished");
+            assert_eq!(game.renders, 3);
+            assert!(
+                start.elapsed() >= std::time::Duration::from_millis(40),
+                "game must remain paced with vsync={vsync}"
+            );
+        }
+    }
+    #[test]
+    fn live_sdl_audio_advances_while_video_step_is_stalled() {
+        let _guard = SDL_TEST.lock().unwrap();
+        let Some(path) = std::env::var_os("NCV2_ROM_PATH") else {
+            return;
+        };
+        let roms = ncv2_rom::RomSet::load(std::path::Path::new(&path))
+            .unwrap()
+            .0;
+        let mut image = Box::new([0; ncv2_audio::shared::LEN]);
+        let mut driver = ncv2_audio::driver::SoundDriver::owned(
+            &roms,
+            &mut ncv2_audio::shared::SharedRam::new(&mut image[..]),
+        );
+        let cycle = driver.next_tick();
+        driver
+            .advance_to(
+                cycle,
+                &mut ncv2_audio::shared::SharedRam::new(&mut image[..]),
+            )
+            .unwrap();
+        let (engine, control) = RealtimeEngine::from_booted(driver, &image[..], cycle, 48_000.0);
+        struct Live {
+            engine: Option<RealtimeEngine>,
+            control: ncv2_audio::realtime::RealtimeControl,
+            steps: u32,
+        }
+        impl Game for Live {
+            fn step(&mut self, _: CabinetInputs) -> Result<std::time::Duration> {
+                self.steps += 1;
+                if self.steps == 2 {
+                    let before = self.control.generated_frames();
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    assert!(
+                        self.control.generated_frames() > before + 4000,
+                        "SDL must generate audio while the video thread is stalled"
+                    );
+                }
+                if self.steps == 3 {
+                    return Err(anyhow!("finished"));
+                }
+                Ok(std::time::Duration::from_secs_f64(
+                    384.0 * 264.0 / 6_144_000.0,
+                ))
+            }
+            fn render(&mut self, pixels: &mut [u32]) {
+                pixels.fill(0xff00_0000);
+            }
+            fn drain_audio(&mut self) -> Vec<[i16; 2]> {
+                panic!("live SDL must not consume a video-generated PCM queue")
+            }
+            fn take_realtime_audio(&mut self, _: f64) -> Option<RealtimeEngine> {
+                self.engine.take()
+            }
+        }
+        sdl3::hint::set("SDL_VIDEO_DRIVER", "dummy");
+        sdl3::hint::set("SDL_AUDIO_DRIVER", "dummy");
+        let mut game = Live {
+            engine: Some(engine),
+            control,
+            steps: 0,
+        };
+        let result = run(
+            &mut game,
+            "SDL live audio",
+            true,
+            &Settings {
+                vsync: false,
+                ..Settings::default()
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "finished");
+        assert!(game.engine.is_none());
+        assert_eq!(game.control.stats().underruns, 0);
+        assert_eq!(game.control.stats().dropped_frames, 0);
+    }
+}

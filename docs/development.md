@@ -1,0 +1,133 @@
+# Development and verification
+
+Use stable Rust 1.85 or newer and a C compiler for the development-only H8
+oracle. Linux default desktop builds need `build-essential`, `pkg-config`,
+`libasound2-dev` and `libudev-dev`. SDL3 also needs CMake, a C++ compiler and
+the X11 development packages listed in `.github/workflows/ci.yml`.
+
+## Local data
+
+```sh
+export NCV2_ROM_PATH=/absolute/path/to/ncv2.zip
+# Optional: the handover frame directory itself.
+export NCV2_HANDOVER=/absolute/path/to/captures/arg-handover/frame-00965
+```
+
+ROM sets, captures, EEPROMs, dumps and generated audio stay local. Historical
+research command examples may source `.deps/env.sh`; create that private file
+to export your own paths if convenient. None of the builds requires a sibling
+checkout, an absolute path from the original author, or this setup file.
+
+MAME captures can be generated with `tools/mame/run.sh` and `capture.lua`.
+The handover used by `tests/session.rs` is frame 965, before Arrangement launches:
+
+```sh
+NCV2_ROM_DIR=/path/to/roms NCV2_CAPTURE_DIR=captures/arg-handover \
+NCV2_CAPTURE_FRAMES=965 \
+NCV2_INPUTS='560-566|:DSW|Coin 1;630-636|:P1_P2|1 Player Start;820-826|:P1_P2|1 Player Start;900-906|:P1_P2|P1 Button 1' \
+tools/mame/run.sh
+```
+
+Historical capture measurements used MAME 0.276. Other capture tests use
+`NCV2_CAPTURES` and `NCV2_ARG_SEQ`; see each test's setup
+for the expected directory format.
+
+## Checks
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo check -p pacman-arrangement --no-default-features
+cargo check -p pacman-arrangement --no-default-features --features sdl3
+cargo test --release -p pacman-arrangement --test session -- --nocapture
+cargo test --release -p pacman-arrangement --test native_replays -- --ignored --nocapture
+```
+
+The last command runs the longer one and two player cold-boot replays.
+CI has no ROMs: its passing tests validate compilation and data-independent
+behaviour. Run with local ROMs for differential verification. Oracle crates
+must remain development dependencies; CI checks normal and build dependency
+trees for every production crate.
+
+## Headless runs
+
+Both runners accept `--no-audio` to disable device playback while continuing
+the sound model. The desktop `audio` setting also controls playback. Build
+with `--no-default-features --features desktop` to omit legacy device audio and gamepad support.
+
+Use `--headless N --wav FILE` to write N frames of mixed front-left/right
+output as 85,333 Hz, stereo, signed 16-bit PCM before host resampling.
+For example:
+
+```sh
+cargo run --release -p pacman-arrangement --bin pacman-arrangement -- \
+  --headless 2200 --inputs play.txt --wav play.wav --eeprom replay.eeprom
+```
+
+Both runners accept `--headless N`, an optional `--inputs FILE` and
+repeatable `--snapshot FRAME FILE`. Snapshots are taken after the numbered
+frame. Frame 0 shows the boot state. The inputs file specifies complete held
+states in four columns, with a 1-based frame number followed by hexadecimal
+P1, P2 and coin masks. A state stays held until the next row and `#` starts
+a comment. P1 and P2 bits 0–7 are right, left, down, up, buttons 1–3 and
+Start. Coin bits 0–1 are slots 1 and 2. A coin counts once per press.
+
+```sh
+cat > play.txt <<'EOF'
+1   00 00 02  # insert a coin
+2   00 00 00
+300 80 00 00  # press P1 Start
+301 00 00 00
+800 02 00 00  # hold P1 left
+850 08 00 00  # hold P1 up
+900 01 00 00  # hold P1 right
+EOF
+
+cargo run --release -p pacman-arrangement --bin pacman-arrangement -- \
+  --eeprom replay.eeprom --headless 900 --inputs play.txt \
+  --snapshot 132 title.png --snapshot 900 maze.png
+cargo run --release -p pacman-arrangement --bin pacman-arrangement -- \
+  --headless 0 --snapshot 0 boot.png
+```
+
+
+## Reporting bugs from play
+
+Use the development runner to check native calls against the 68000 oracle:
+
+```sh
+cargo run --release -p pacman-arrangement --example hybrid -- \
+  --roms ncv2.zip --record play.inputs --dumps ncv2-mismatches
+```
+
+Both runners accept `--record FILE`, including windowed play. The file records
+one line per attempted frame with the actual controls used. Replay it with
+`--headless N --inputs play.inputs`; inputs are held until the next line.
+The format is `FRAME P1_HEX P2_HEX COINS_HEX [SERVICE]` (frames start at 1;
+optional service value is 0 or 1). The starting EEPROM is saved as
+`FILE.eeprom`; replay with `--eeprom FILE.eeprom` (on a copy, since the run
+saves to it) and the same ROMs to reproduce the session.
+For example, add `--snapshot 240 frame.png` to inspect replay frame 240.
+
+The hybrid recovers from machine-state, inherited-register and outgoing-residue
+mismatches by retrying the call on the oracle from its incoming state. Every
+mismatch writes a `.ncv2dump` and prints its path, even when the handler has
+already been reported. Without `--dumps`, the directory is `ncv2-mismatches/`
+beside the EEPROM file. Dumps contain pre-call RAM, complete VDP port state,
+EEPROM, graphics bank, native register residue, oracle incoming registers,
+handler/task addresses and frame number. They represent the 68000 call boundary;
+H8 execution is suspended for the oracle comparison. The live instructions-exit
+sound reset is checked with immediate acknowledgement, then executed with sound.
+
+Attach the printed dumps, input recording, initial EEPROM and runner output to
+a bug report. Dumps contain RAM images and the default directory is git-ignored;
+do not commit them or ROMs. Developers can replay all dumps with local ROMs:
+
+```sh
+NCV2_DUMPS=/path/to/dumps cargo test --release -p pacman-arrangement --test dumps
+```
+
+Replay checks native RAM, VDP, EEPROM, graphics bank and all outgoing register
+bits consumed by native handlers. The test returns immediately when NCV2_DUMPS
+is unset. An unresolved dump fails the test with its filename and differences.

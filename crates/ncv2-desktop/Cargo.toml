@@ -1,0 +1,32 @@
+[package]
+name = "ncv2-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1.0.104"
+cpal = { version = "0.18.2", optional = true }
+gilrs = { version = "0.11.2", optional = true }
+ncv2-audio = { version = "0.1.0", path = "../ncv2-audio", optional = true }
+ncv2-graphics = { version = "0.1.0", path = "../ncv2-graphics" }
+ncv2-input = { version = "0.1.0", path = "../ncv2-input" }
+ncv2-rom = { version = "0.1.0", path = "../ncv2-rom" }
+png = "0.18.1"
+serde = { version = "1.0.229", features = ["derive"] }
+softbuffer = { version = "0.4", optional = true }
+toml = "1.2.2"
+winit = { version = "0.30", optional = true }
+
+[features]
+default = ["window", "audio", "gamepad"]
+window = ["dep:winit", "dep:softbuffer"]
+# Audio output through cpal (needs ALSA development files on Linux).
+audio = ["dep:cpal", "dep:ncv2-audio"]
+# Gamepad support through gilrs (needs libudev development files on Linux).
+gamepad = ["window", "dep:gilrs"]
+
+[lints]
+workspace = true
