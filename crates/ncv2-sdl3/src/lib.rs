@@ -547,6 +547,17 @@ pub fn run(
                 cabinet.set(action, down || inputs.is_down(action));
             }
         }
+        // A sound-test command can arrive after the normal pause fade stopped
+        // the device. Run callbacks until playback or its reset has completed.
+        if device_paused
+            && realtime
+                .as_ref()
+                .is_some_and(|control| !control.is_silent())
+            && let Some(stream) = &stream
+        {
+            stream.resume()?;
+            device_paused = false;
+        }
         if paused
             && !device_paused
             && realtime.as_ref().is_some_and(|control| control.is_silent())

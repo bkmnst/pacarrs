@@ -871,6 +871,7 @@ version = "0.1.0"
 dependencies = [
  "ncv2-h8-oracle",
  "ncv2-rom",
+ "serde",
 ]
 
 [[package]]

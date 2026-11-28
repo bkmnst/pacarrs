@@ -10,7 +10,7 @@ rust-version.workspace = true
 anyhow = "1.0.104"
 cpal = { version = "0.18.2", optional = true }
 gilrs = { version = "0.11.2", optional = true }
-ncv2-audio = { version = "0.1.0", path = "../ncv2-audio", optional = true }
+ncv2-audio = { version = "0.1.0", path = "../ncv2-audio" }
 ncv2-graphics = { version = "0.1.0", path = "../ncv2-graphics" }
 ncv2-input = { version = "0.1.0", path = "../ncv2-input" }
 ncv2-rom = { version = "0.1.0", path = "../ncv2-rom" }
@@ -24,7 +24,7 @@ winit = { version = "0.30", optional = true }
 default = ["window", "audio", "gamepad"]
 window = ["dep:winit", "dep:softbuffer"]
 # Audio output through cpal (needs ALSA development files on Linux).
-audio = ["dep:cpal", "dep:ncv2-audio"]
+audio = ["dep:cpal"]
 # Gamepad support through gilrs (needs libudev development files on Linux).
 gamepad = ["window", "dep:gilrs"]
 

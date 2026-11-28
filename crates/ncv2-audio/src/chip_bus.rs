@@ -93,6 +93,10 @@ impl<'rom> C352Bus<'rom> {
         self.output.as_mut().and_then(|output| output.pop_front())
     }
 
+    pub fn set_pitch(&mut self, pitch: crate::AudioPitch) {
+        self.chip.set_pitch(pitch);
+    }
+
     pub fn chip(&self) -> &C352 {
         &self.chip
     }

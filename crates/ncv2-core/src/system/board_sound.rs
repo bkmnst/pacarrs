@@ -78,6 +78,19 @@ impl super::Machine {
         }
     }
 
+    /// Set sample pitch on either audio owner without changing board time.
+    pub fn set_audio_pitch(&mut self, pitch: ncv2_audio::AudioPitch) {
+        if let Some(sound) = &mut self.sound {
+            std::sync::Arc::make_mut(sound)
+                .driver
+                .bus_mut()
+                .set_pitch(pitch);
+        }
+        if let Some(control) = &self.realtime_sound {
+            control.set_audio_pitch(pitch);
+        }
+    }
+
     /// Select desktop recovery; tests retain strict failure by default.
     pub fn set_sound_strict(&mut self, strict: bool) {
         if let Some(sound) = &mut self.sound {

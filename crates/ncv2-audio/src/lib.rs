@@ -11,6 +11,26 @@ mod voice;
 
 pub use c352::{C352, ND1_SAMPLE_RATE};
 
+/// Sample playback pitch; the H8 sequencer and output clocks never change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+pub enum AudioPitch {
+    #[default]
+    #[serde(rename = "arcade")]
+    Arcade = 0,
+    #[serde(rename = "gba")]
+    ConsoleGba = 1,
+}
+
+impl AudioPitch {
+    pub(crate) fn ratio(self) -> f64 {
+        match self {
+            Self::Arcade => 1.0,
+            Self::ConsoleGba => 1.059_463_094_359_295_3,
+        }
+    }
+}
+
 /// Antialiased, interpolating stereo resampler from the C352 rate to a device
 /// rate.  Deterministic and allocation-free per sample.
 #[derive(Debug, Clone)]

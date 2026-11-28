@@ -630,6 +630,7 @@ fn run(title: &'static str, play: impl FnOnce(&mut Session, &RomSet) -> Result<(
         save_eeprom(Path::new(&name), &boot_eeprom)?;
     }
     machine.set_sound_strict(false);
+    machine.set_audio_pitch(settings.audio_pitch);
     let recording = options
         .record
         .as_deref()

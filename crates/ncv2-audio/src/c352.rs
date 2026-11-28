@@ -80,6 +80,9 @@ pub struct C352 {
     pub control: u16,
     random: u16,
     mulaw: [i16; 256],
+    pitch: crate::AudioPitch,
+    pitch_ratio: f64,
+    pitch_fraction: [f64; 32],
 }
 
 impl Default for C352 {
@@ -116,7 +119,55 @@ impl C352 {
             control: 0,
             random: 0x1234,
             mulaw: mulaw_table(),
+            pitch: crate::AudioPitch::Arcade,
+            pitch_ratio: 1.0,
+            pitch_fraction: [0.0; 32],
         }
+    }
+
+    /// Change only the voice frequency step, with a phase-continuous 5 ms slew.
+    /// Registers, H8 timing and output sample rate are preserved.
+    pub fn set_pitch(&mut self, pitch: crate::AudioPitch) {
+        self.pitch = pitch;
+    }
+
+    pub fn pitch(&self) -> crate::AudioPitch {
+        self.pitch
+    }
+
+    fn next_pitch_ratio(&mut self) -> f64 {
+        let target = self.pitch.ratio();
+        let step = (crate::AudioPitch::ConsoleGba.ratio() - 1.0) / (ND1_SAMPLE_RATE * 0.005);
+        self.pitch_ratio += (target - self.pitch_ratio).clamp(-step, step);
+        self.pitch_ratio
+    }
+
+    fn advance_pitched_voice(&mut self, index: usize, rom: &[u8], ratio: f64) {
+        let v = &mut self.voices[index];
+        if ratio == 1.0 {
+            self.pitch_fraction[index] = 0.0;
+            Self::advance_voice(v, &mut self.random, &self.mulaw, rom);
+            return;
+        }
+        let scaled = f64::from(v.freq) * ratio + self.pitch_fraction[index];
+        let step = scaled as u32;
+        self.pitch_fraction[index] = scaled - f64::from(step);
+        // A raised 0xffff frequency can cross two sample boundaries. Never
+        // truncate it back into the 16-bit frequency register.
+        let next = v.counter + step;
+        for _ in 0..next >> 16 {
+            Self::fetch_sample(v, &mut self.random, &self.mulaw, rom);
+            if v.flags & BUSY == 0 {
+                break;
+            }
+        }
+        for _ in 0..(next >> 15) - (v.counter >> 15) {
+            Self::ramp(&mut v.curr_vol[0], (v.vol_f >> 8) as u8);
+            Self::ramp(&mut v.curr_vol[1], v.vol_f as u8);
+            Self::ramp(&mut v.curr_vol[2], (v.vol_r >> 8) as u8);
+            Self::ramp(&mut v.curr_vol[3], v.vol_r as u8);
+        }
+        v.counter = next & 0xffff;
     }
 
     /// 16-bit register read; `offset` is in words.
@@ -140,10 +191,11 @@ impl C352 {
     }
 
     fn execute_keys(&mut self) {
-        for v in &mut self.voices {
+        for (index, v) in self.voices.iter_mut().enumerate() {
             if v.flags & KEYON != 0 {
                 v.pos = (u32::from(v.wave_bank) << 16) | u32::from(v.wave_start);
                 v.sample = 0;
+                self.pitch_fraction[index] = 0.0;
                 v.last_sample = 0;
                 v.counter = 0xffff;
                 v.flags |= BUSY;
@@ -228,6 +280,7 @@ impl C352 {
             active |= u32::from(voice.flags & BUSY != 0) << index;
         }
         for _ in 0..count {
+            let ratio = self.next_pitch_ratio();
             if active == 0 {
                 break;
             }
@@ -235,9 +288,8 @@ impl C352 {
             while voices != 0 {
                 let index = voices.trailing_zeros();
                 voices &= voices - 1;
-                let voice = &mut self.voices[index as usize];
-                Self::advance_voice(voice, &mut self.random, &self.mulaw, rom);
-                if voice.flags & BUSY == 0 {
+                self.advance_pitched_voice(index as usize, rom, ratio);
+                if self.voices[index as usize].flags & BUSY == 0 {
                     active &= !(1 << index);
                 }
             }
@@ -272,11 +324,13 @@ impl C352 {
     fn tick_channels<const N: usize>(&mut self, rom: &[u8]) -> [i16; N] {
         debug_assert!(rom.is_empty() || rom.len().is_power_of_two());
         let mut out = [0i32; N];
-        for v in &mut self.voices {
-            if v.flags & BUSY == 0 {
+        let ratio = self.next_pitch_ratio();
+        for index in 0..32 {
+            if self.voices[index].flags & BUSY == 0 {
                 continue;
             }
-            Self::advance_voice(v, &mut self.random, &self.mulaw, rom);
+            self.advance_pitched_voice(index, rom, ratio);
+            let v = &self.voices[index];
             let mut s = v.sample;
             if v.flags & FILTER == 0 {
                 let diff = i64::from(v.sample) - i64::from(v.last_sample);
@@ -301,6 +355,119 @@ impl C352 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arcade_pcm_matches_pre_pitch_reference() {
+        // FNV-1a of 8192 four-DAC frames from the pre-pitch C352 implementation
+        // (HEAD at implementation time), using synthetic ROM data only.
+        let rom: Vec<u8> = (0..65536).map(|i| (i * 73 + 19) as u8).collect();
+        for explicit in [false, true] {
+            let mut chip = C352::new();
+            if explicit {
+                chip.set_pitch(crate::AudioPitch::Arcade);
+            }
+            for index in 0..32u32 {
+                chip.write(index * 8, 0xffff);
+                chip.write(index * 8 + 1, 0x7fb3);
+                chip.write(index * 8 + 2, (index * 2113) as u16);
+                chip.write(
+                    index * 8 + 3,
+                    KEYON
+                        | [
+                            LOOP,
+                            LOOP | REVERSE,
+                            NOISE,
+                            MULAW,
+                            FILTER,
+                            PHASEFL | PHASEFR | PHASERL,
+                        ][index as usize % 6],
+                );
+                chip.write(index * 8 + 5, 4);
+                chip.write(index * 8 + 6, 127);
+                chip.write(index * 8 + 7, 5);
+            }
+            chip.write(0x202, 0);
+            let mut hash = 0xcbf29ce484222325u64;
+            for _ in 0..8192 {
+                for sample in chip.tick(&rom) {
+                    for byte in sample.to_le_bytes() {
+                        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                    }
+                }
+            }
+            assert_eq!(hash, 0xb0acf79471bae03c);
+        }
+    }
+
+    fn tone() -> (C352, Vec<u8>) {
+        let rom = (0..256)
+            .map(|i| (100.0 * (std::f64::consts::TAU * f64::from(i) / 256.0).sin()) as i8 as u8)
+            .collect();
+        let mut chip = C352::new();
+        keyon(&mut chip, 0, LOOP, 0, 255, 32768);
+        (chip, rom)
+    }
+
+    #[test]
+    fn semitone_changes_tone_frequency_with_identical_output_duration() {
+        let render = |pitch| {
+            let (mut chip, rom) = tone();
+            chip.set_pitch(pitch);
+            let pcm: Vec<_> = (0..96_000).map(|_| chip.tick_front(&rom)[0]).collect();
+            // Skip startup and slew; measure interpolated positive crossings.
+            let crossings: Vec<_> = pcm
+                .windows(2)
+                .enumerate()
+                .skip(2000)
+                .filter(|(_, w)| w[0] <= 0 && w[1] > 0)
+                .map(|(i, w)| i as f64 - f64::from(w[0]) / f64::from(w[1] - w[0]))
+                .collect();
+            let frequency = ND1_SAMPLE_RATE * (crossings.len() - 1) as f64
+                / (crossings.last().unwrap() - crossings[0]);
+            (pcm, frequency, chip.voices[0].freq)
+        };
+        let (arcade, base, register) = render(crate::AudioPitch::Arcade);
+        let (console, raised, console_register) = render(crate::AudioPitch::ConsoleGba);
+        assert_eq!(arcade.len(), console.len());
+        assert_eq!(register, console_register);
+        assert!((base / (ND1_SAMPLE_RATE / 512.0) - 1.0).abs() < 0.001);
+        assert!((raised / base / 2.0f64.powf(1.0 / 12.0) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn switching_preserves_phase_and_supports_steps_above_u16() {
+        let (mut chip, rom) = tone();
+        for _ in 0..2000 {
+            chip.tick(&rom);
+        }
+        let before = chip.voices;
+        chip.set_pitch(crate::AudioPitch::ConsoleGba);
+        assert_eq!(chip.voices, before);
+        let mut previous = chip.tick(&rom)[0];
+        for _ in 0..1000 {
+            let next = chip.tick(&rom)[0];
+            assert!((i32::from(next) - i32::from(previous)).abs() < 300);
+            previous = next;
+        }
+        chip.voices[0].freq = u16::MAX;
+        chip.voices[0].pos = 0;
+        chip.voices[0].counter = 0;
+        for _ in 0..100 {
+            chip.tick(&rom);
+        }
+        assert_eq!(chip.voices[0].pos, 105);
+        chip.set_pitch(crate::AudioPitch::Arcade);
+        for _ in 0..1000 {
+            chip.tick(&rom);
+        }
+        assert_eq!(chip.pitch_ratio, 1.0);
+        let mut legacy = chip.voices[0];
+        for _ in 0..1000 {
+            C352::advance_voice(&mut legacy, &mut 0x1234, &mulaw_table(), &rom);
+            chip.tick(&rom);
+            assert_eq!(chip.voices[0], legacy);
+        }
+    }
 
     #[test]
     fn front_mix_matches_four_channels_and_voice_state() {

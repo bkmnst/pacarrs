@@ -176,3 +176,30 @@ may provide no standard handles; use a shell that explicitly redirects stdout
 and stderr to files, and waits for GUI executables (PowerShell `Start-Process
 -Wait -RedirectStandardOutput out.txt -RedirectStandardError err.txt`). Debug
 builds retain a console for interactive command-line use.
+
+## Audio pitch and sound test API
+
+`settings.toml` accepts `audio_pitch = "arcade"` (default) or
+`audio_pitch = "gba"`. The latter raises C352 sample playback by one semitone;
+H8 sequencing, video timing and output sample rates stay unchanged. The desktop
+applies this setting to both synchronous and device-clocked audio.
+
+A menu holding a `ncv2_audio::realtime::RealtimeControl` can call
+`set_audio_pitch(AudioPitch::Arcade)` or `set_audio_pitch(AudioPitch::ConsoleGba)`
+while playing. The chip slews the frequency step over 5 ms without restarting
+voices or the device stream.
+
+For a sound test, pause gameplay, then call `play_sound_code(code)` with a raw
+H8 sequence ID or a game START code, for example `0x10a` or `0x410a`.
+Selections use service-test slot zero; a new selection fades out and resets all
+previous sequences before starting. `stop_all_sounds()` fades and resets all
+voices. Mute and master volume still apply. Audition mailbox feedback is kept
+out of the game's shared RAM.
+
+Call `end_jukebox()` when leaving the sound test. `set_paused(false)` also ends
+it automatically. Exit performs a clean sound reset; old game music is not
+restarted automatically, and new game commands work normally after the reset.
+The host must run callbacks while `is_jukebox()` is true; the SDL3 host resumes
+its paused device for this purpose. Callback code never waits for the control
+mutex. Multiple selections before the callback receives them select the last
+code.

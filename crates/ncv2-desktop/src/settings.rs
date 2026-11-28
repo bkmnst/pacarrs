@@ -25,6 +25,7 @@ pub struct Settings {
     /// Initial window size as a multiple of the 224x288 display.
     pub window_scale: u32,
     pub audio: bool,
+    pub audio_pitch: ncv2_audio::AudioPitch,
     /// Present one speculative frame ahead; headless runs always disable it.
     pub run_ahead: bool,
     pub bindings: Bindings,
@@ -48,6 +49,7 @@ impl Default for Settings {
             integer_scaling: true,
             window_scale: 3,
             audio: true,
+            audio_pitch: ncv2_audio::AudioPitch::Arcade,
             run_ahead: false,
             bindings: Bindings::default(),
             free_play: true,
@@ -105,6 +107,30 @@ fn data_directory(executable: &Path) -> Option<&Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_pitch_defaults_and_round_trips() {
+        use ncv2_audio::AudioPitch;
+        assert_eq!(AudioPitch::default(), AudioPitch::Arcade);
+        assert_eq!(
+            toml::from_str::<Settings>("").unwrap().audio_pitch,
+            AudioPitch::Arcade
+        );
+        for (name, pitch) in [
+            ("arcade", AudioPitch::Arcade),
+            ("gba", AudioPitch::ConsoleGba),
+        ] {
+            let settings: Settings = toml::from_str(&format!("audio_pitch = \"{name}\"")).unwrap();
+            assert_eq!(settings.audio_pitch, pitch);
+            let saved = toml::to_string(&settings).unwrap();
+            assert!(saved.contains(&format!("audio_pitch = \"{name}\"")));
+            assert_eq!(
+                toml::from_str::<Settings>(&saved).unwrap().audio_pitch,
+                pitch
+            );
+        }
+        assert!(toml::from_str::<Settings>("audio_pitch = \"unknown\"").is_err());
+    }
 
     #[test]
     fn portable_paths_stay_outside_the_bundle_and_ignore_working_directory() {
