@@ -1,0 +1,15 @@
+[package]
+name = "ncv2-osd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ncv2-graphics = { path = "../ncv2-graphics" }
+ncv2-rom = { path = "../ncv2-rom" }
+ncv2-input = { path = "../ncv2-input" }
+
+[lints]
+workspace = true

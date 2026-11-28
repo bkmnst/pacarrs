@@ -940,6 +940,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ncv2-osd"
+version = "0.1.0"
+dependencies = [
+ "ncv2-graphics",
+ "ncv2-input",
+ "ncv2-rom",
+]
+
+[[package]]
 name = "ncv2-rom"
 version = "0.1.0"
 dependencies = [
