@@ -140,3 +140,29 @@ cargo run --release -p ncv2-graphics --example render_bench
 It uses `NCV2_ROM_PATH` and `NCV2_CAPTURES` and prints native rendering time
 without ROM loading. These measurements describe the machine running the
 benchmark, not a different Mac or its Low Power mode.
+
+## First launch and failures
+
+In SDL3 windowed mode, missing or invalid ROMs open a setup window. Drop your
+own `ncv2.zip` onto it. Validation errors appear in the window; another drop
+retries. Q, Esc or closing the window quits. A valid path is saved as an absolute
+`rom_path` in `settings.toml`, and the game starts in the same process. The ROM
+archive remains in its original location, so keep it there. Headless mode keeps
+reporting ROM errors on stderr.
+
+Fatal SDL3 windowed errors use a system message box. Live sessions retain a
+compact input record and the initial 2048-byte EEPROM even without `--record`.
+On a frame error, caught Rust panic or CPU halt, `crash.log`, `crash.inputs`
+and `crash.inputs.eeprom` are written beside `settings.toml`, replacing the
+previous report. The dialog gives their paths and a replay command with the
+attempted frame count. Keep all three files and use the same ROM set. Replay
+with `--headless N --inputs crash.inputs --eeprom crash.inputs.eeprom` (copy the
+EEPROM first because replay can save changes to it). Presentation failures may require windowed reproduction. Process termination,
+power loss and aborts cannot produce these reports.
+
+Windows release binaries use the GUI subsystem, so double-clicking does not
+open a console. `--help` and `--headless N` still parse normally, but Windows
+may provide no standard handles; use a shell that explicitly redirects stdout
+and stderr to files, and waits for GUI executables (PowerShell `Start-Process
+-Wait -RedirectStandardOutput out.txt -RedirectStandardError err.txt`). Debug
+builds retain a console for interactive command-line use.

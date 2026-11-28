@@ -1,4 +1,6 @@
 //! SDL3 native texture frontend.
+mod startup;
+pub use startup::{request_rom, show_fatal};
 mod activity;
 mod diagnostics;
 mod timing;

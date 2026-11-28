@@ -20,3 +20,7 @@ performance.csv
 __pycache__/
 *.pyc
 /dist
+
+# Automatic session failure reports.
+crash.log
+crash.inputs

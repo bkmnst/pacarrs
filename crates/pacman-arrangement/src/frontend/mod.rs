@@ -133,6 +133,9 @@ pub struct Session {
     frames: u64,
     committed_eeprom: Eeprom,
     recording: Option<fs::File>,
+    crash_inputs: Vec<Controls>,
+    boot_eeprom: Eeprom,
+    crash_directory: PathBuf,
     dumps: PathBuf,
 }
 
@@ -273,6 +276,9 @@ impl Session {
     }
 
     fn step(&mut self, tasks: &mut dyn Tasks, inputs: Controls, roms: &RomSet) -> Result<u64> {
+        if self.options.frames.is_none() {
+            self.crash_inputs.push(inputs);
+        }
         if let Some(file) = &mut self.recording {
             writeln!(
                 file,
@@ -286,25 +292,35 @@ impl Session {
             file.flush()?;
         }
         FRAME.store(self.frames + 1, std::sync::atomic::Ordering::Relaxed);
-        let previous_halt = self.core.machine_mut().halt;
-        let step = catch_reported(missing_handler, || {
+        let step = panic::catch_unwind(AssertUnwindSafe(|| {
             self.core.step_with_tasks(tasks, inputs, roms)
-        })
-        .map_err(|message| anyhow!("frame {}: {message}", self.frames + 1))?
+        }))
+        .map_err(|payload| {
+            anyhow!(
+                "frame {}: {}",
+                self.frames + 1,
+                panic_message(&*payload).unwrap_or("unknown panic")
+            )
+        })?
         .map_err(|error| anyhow!("frame {}: {error:?}", self.frames + 1))?;
         for fault in step.sound_faults {
             eprintln!("sound sequence silenced: {fault:?}");
         }
-        if self.core.machine_mut().halt != previous_halt {
-            eprintln!(
-                "frame {}: CPU halted: {:?}",
-                self.frames + 1,
-                self.core.machine_mut().halt.unwrap()
-            );
+        if let Some(halt) = self.core.machine().halt {
+            bail!("frame {}: CPU halted: {halt:?}", self.frames + 1);
         }
         self.frames += 1;
         self.committed_eeprom = *self.core.machine_mut().eeprom;
         Ok(step.pixel_clocks)
+    }
+
+    fn save_crash(&self, error: &anyhow::Error) -> Result<String> {
+        write_crash(
+            &self.crash_directory,
+            &self.crash_inputs,
+            &self.boot_eeprom,
+            error,
+        )
     }
 
     fn render(&mut self, roms: &RomSet) -> Frame<u32> {
@@ -362,6 +378,43 @@ impl Session {
         println!("ran {frames} frames");
         Ok(())
     }
+}
+
+fn write_crash(
+    dir: &Path,
+    inputs_history: &[Controls],
+    boot_eeprom: &Eeprom,
+    error: &anyhow::Error,
+) -> Result<String> {
+    fs::create_dir_all(dir)?;
+    let inputs = dir.join("crash.inputs");
+    let eeprom = dir.join("crash.inputs.eeprom");
+    let log = dir.join("crash.log");
+    let mut file = fs::File::create(&inputs)?;
+    for (index, input) in inputs_history.iter().enumerate() {
+        writeln!(
+            file,
+            "{} {:02x} {:02x} {:02x} {}",
+            index + 1,
+            input.held[0],
+            input.held[1],
+            input.coins,
+            u8::from(input.service)
+        )?;
+    }
+    file.sync_all()?;
+    save_eeprom(&eeprom, boot_eeprom)?;
+    let message = format!(
+        "Crash files: {}, {}, {}\nReplay with the same ROMs:\n--headless {} --inputs \"{}\" --eeprom \"{}\"",
+        log.display(),
+        inputs.display(),
+        eeprom.display(),
+        inputs_history.len(),
+        inputs.display(),
+        eeprom.display()
+    );
+    fs::write(log, format!("{error:#}\n{message}\n"))?;
+    Ok(message)
 }
 
 fn read_script(path: &Path, frames: u64) -> Result<BTreeMap<u64, Controls>> {
@@ -477,7 +530,8 @@ fn run(title: &'static str, play: impl FnOnce(&mut Session, &RomSet) -> Result<(
         return Ok(());
     };
     let settings_path = options.settings.clone().or_else(Settings::default_path);
-    let (settings, writable) = settings_path
+    #[allow(unused_mut)]
+    let (mut settings, writable) = settings_path
         .as_deref()
         .map(Settings::load)
         .unwrap_or_default();
@@ -501,12 +555,32 @@ fn run(title: &'static str, play: impl FnOnce(&mut Session, &RomSet) -> Result<(
         .clone()
         .or_else(ncv2_rom::rom_path_from_env)
         .or_else(|| settings.rom_path.clone());
-    let (roms, report) = match explicit_roms {
-        Some(rom_path) => RomSet::load(&rom_path).with_context(|| {
-            format!("loading ROMs from {} (use --roms PATH)", rom_path.display())
-        })?,
-        None => load_default_roms(settings_path.as_deref())?,
+    let loaded = match explicit_roms {
+        Some(rom_path) => RomSet::load(&rom_path)
+            .with_context(|| format!("loading ROMs from {} (use --roms PATH)", rom_path.display())),
+        None => load_default_roms(settings_path.as_deref()),
     };
+    #[cfg(feature = "sdl3")]
+    let loaded = match loaded {
+        Err(_) if options.frames.is_none() => {
+            let Some(loaded) = ncv2_sdl3::request_rom(title, |path| {
+                let loaded = RomSet::load(&path)?;
+                let config = settings_path
+                    .as_deref()
+                    .context("no config directory; specify --settings FILE")?;
+                ensure!(writable, "settings file is not writable");
+                settings.rom_path = Some(fs::canonicalize(&path)?);
+                settings.save(config)?;
+                Ok(loaded)
+            })?
+            else {
+                return Ok(());
+            };
+            Ok(loaded)
+        }
+        other => other,
+    };
+    let (roms, report) = loaded?;
     eprint!("{report}");
     let saved_eeprom = read_eeprom(&eeprom_path)?;
     // A missing file boots exactly like an erased EEPROM.
@@ -550,6 +624,13 @@ fn run(title: &'static str, play: impl FnOnce(&mut Session, &RomSet) -> Result<(
         .unwrap_or_else(|| eeprom_path.with_file_name("ncv2-mismatches"));
     let mut session = Session {
         recording,
+        crash_inputs: Vec::new(),
+        boot_eeprom,
+        crash_directory: settings_path
+            .as_deref()
+            .and_then(Path::parent)
+            .unwrap_or(Path::new("."))
+            .to_owned(),
         dumps,
         title,
         options,
@@ -562,7 +643,22 @@ fn run(title: &'static str, play: impl FnOnce(&mut Session, &RomSet) -> Result<(
         core: PacmanArrangementCore::from_machine(machine, &roms)?,
         frames: 0,
     };
-    let result = play(&mut session, &roms);
+    let result = panic::catch_unwind(AssertUnwindSafe(|| play(&mut session, &roms)))
+        .unwrap_or_else(|payload| {
+            Err(anyhow!(
+                "{}",
+                panic_message(&*payload).unwrap_or("unknown panic")
+            ))
+        });
+    let result = result.map_err(|error| {
+        if session.options.frames.is_some() {
+            return error;
+        }
+        match session.save_crash(&error) {
+            Ok(paths) => error.context(paths),
+            Err(save) => error.context(format!("Could not save crash replay: {save:#}")),
+        }
+    });
     // On a failed frame, retain only the EEPROM state from completed frames.
     if session.frames != 0 && saved_eeprom.as_ref() != Some(&session.committed_eeprom) {
         let save = save_eeprom(&eeprom_path, &session.committed_eeprom);
@@ -592,11 +688,16 @@ pub fn main(
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
+            #[cfg(feature = "sdl3")]
+            if !std::env::args_os().any(|arg| arg == "--headless") {
+                ncv2_sdl3::show_fatal(title, &format!("{error:#}"));
+            }
             ExitCode::FAILURE
         }
     }
 }
 
+#[allow(dead_code)] // The hybrid example uses its own panic classifier.
 pub fn missing_handler(message: &str) -> bool {
     (message.starts_with("task handler 0x") || message.starts_with("VBlank hook 0x"))
         && message.ends_with("is not reconstructed")
@@ -609,6 +710,7 @@ fn panic_message(payload: &(dyn Any + Send)) -> Option<&str> {
         .or_else(|| payload.downcast_ref::<&str>().copied())
 }
 
+#[allow(dead_code)] // Used by the development hybrid example.
 pub fn catch_reported<T>(matches: fn(&str) -> bool, f: impl FnOnce() -> T) -> Result<T, String> {
     panic::catch_unwind(AssertUnwindSafe(f)).map_err(|payload| {
         if let Some(message) = panic_message(&*payload).filter(|message| matches(message)) {
@@ -616,4 +718,54 @@ pub fn catch_reported<T>(matches: fn(&str) -> bool, f: impl FnOnce() -> T) -> Re
         }
         panic::resume_unwind(payload);
     })
+}
+
+#[cfg(test)]
+mod crash_tests {
+    use super::*;
+
+    #[test]
+    fn crash_files_can_be_read_by_the_replay_loader() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "pacarrs-crash-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let inputs = [
+            Controls {
+                held: [0x80, 0x12],
+                coins: 3,
+                service: true,
+            },
+            Controls::default(),
+            Controls {
+                held: [1, 8],
+                coins: 0,
+                service: false,
+            },
+        ];
+        let eeprom = std::array::from_fn(|i| (i ^ (i >> 8)) as u8);
+        let result = (|| -> Result<()> {
+            let message = write_crash(&dir, &inputs, &eeprom, &anyhow!("frame 3: CPU halted"))?;
+            let script = read_script(&dir.join("crash.inputs"), 3)?;
+            for (index, expected) in inputs.iter().enumerate() {
+                let actual = &script[&(index as u64 + 1)];
+                assert_eq!(actual.held, expected.held);
+                assert_eq!(actual.coins, expected.coins);
+                assert_eq!(actual.service, expected.service);
+            }
+            assert_eq!(read_eeprom(&dir.join("crash.inputs.eeprom"))?, Some(eeprom));
+            let log = fs::read_to_string(dir.join("crash.log"))?;
+            assert!(log.contains("frame 3: CPU halted"));
+            assert!(message.contains("--headless 3"));
+            // A later report replaces all prior inputs, including a longer tail.
+            write_crash(&dir, &inputs[..1], &eeprom, &anyhow!("second failure"))?;
+            assert_eq!(read_script(&dir.join("crash.inputs"), 1)?.len(), 1);
+            Ok(())
+        })();
+        fs::remove_dir_all(dir)?;
+        result
+    }
 }
