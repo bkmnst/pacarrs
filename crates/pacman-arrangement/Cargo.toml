@@ -21,8 +21,7 @@ crc32fast = "1.5.5"
 ncv2-sdl3 = { path = "../ncv2-sdl3", optional = true, default-features = false, features = ["build-from-source"] }
 
 [features]
-default = ["sdl3", "crt"]
-crt = ["sdl3", "ncv2-sdl3/crt"]
+default = ["sdl3"]
 frontend = ["dep:ncv2-desktop"]
 desktop = ["frontend", "ncv2-desktop/window"]
 sdl3 = ["frontend", "dep:ncv2-sdl3", "dep:ncv2-osd"]

@@ -1,4 +1,4 @@
-//! Host GPU presentation, independent of optional effects and game logic.
+//! Host GPU presentation and input timing, independent of game logic.
 #![allow(unsafe_code)] // SDL calls stay on the window thread and borrow its canvas.
 use anyhow::{Result, ensure};
 use sdl3::{

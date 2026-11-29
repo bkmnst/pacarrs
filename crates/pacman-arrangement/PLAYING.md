@@ -35,15 +35,19 @@ by checksum, so renamed files work.
 
 ## Controls
 
-| Control | Player 1 | Player 2 |
+| Action | Keyboard (P1) | Gamepad |
 | --- | --- | --- |
-| Move | Arrow keys | R / F / D / G (up / down / left / right) |
-| Buttons 1–3 | Left Ctrl / Left Alt / Space | A / S / Q |
-| Start | 1 | 2 |
-| Coin | 5 | 6 |
+| Move | Arrow keys | D-pad / left stick |
+| Buttons 1–3 | Z / X / C | South / East / West |
+| Start | Enter | Start |
+| Coin | 5 | North (Y / Triangle) |
+| Pause menu | Esc | Select / Back |
 
-Gamepads: D-pad or left stick to move, South/East/West for buttons, Select
-for coin, Start to join. F11 or Alt+Enter toggles fullscreen; Esc opens the pause menu.
+Keyboard keys refer to physical positions, independent of the active layout.
+The keyboard preset controls P1; gamepads support both players. Standard older
+bindings migrate automatically; custom keyboard bindings are preserved.
+F11 or Alt+Enter toggles fullscreen. Esc or Select/Back opens the SDL3 pause
+menu; QUIT, window close or Cmd+Q/Alt+F4 exits.
 
 ## Settings and saves
 
@@ -105,8 +109,7 @@ and platform notes.
 ## Optional enhancements
 
 The pause menu offers video, audio and arcade DIP options. Changes
-are saved immediately. DIP changes reboot the board. Guide or Back+Start also
-opens the menu.
+are saved immediately. DIP changes reboot the board. Select/Back also opens the menu.
 
 Free Play and corrected ghost names default to ON for windowed play.
 Run-Ahead lives in ENHANCEMENTS. Both it and Skip Intro default to OFF.
@@ -120,8 +123,4 @@ instruction frames stay hidden until the next complete screen is ready.
 
 VIDEO defaults to native PIXEL 7:9; ARCADE 3:4 correction remains optional.
 INTEGER and SMOOTH apply to both the game and the proportional pause overlay.
-CRT is a fixed, subtle GPU scanline/RGB-mask effect, with no curvature. The
-menu and notifications are drawn after it. CRT is shown only on a supporting
-renderer; it defaults to OFF. New notifications replace the previous one.
-
-Rumble defaults to true and is ignored by controllers without support.
+New notifications replace the previous one.

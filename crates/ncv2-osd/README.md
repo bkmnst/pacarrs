@@ -33,8 +33,7 @@ Settings are validated choice indices; `Setting::label` exposes their labels.
 Aspect: 0 PIXEL 7:9, 1 ARCADE 3:4; Scaling: 0 INTEGER, 1 SMOOTH;
 Rotation: 0/1/2/3 = 0/90/180/270 degrees; RunAhead: 0 ARCADE, 1 FAST -1F;
 Pitch: 0 ARCADE, 1 GBA +1 ST. VSync, SidePanels and Mute: 0 OFF, 1 ON.
-Volume is a percentage (0–100, menu steps of 5). CRT is a boolean capability
-that the host can omit with `set_crt_available(false)`. PRACTICE opens stage
+Volume is a percentage (0–100, menu steps of 5). PRACTICE opens stage
 selection directly. New toasts replace the current message immediately.
 
 Pass held `CabinetInputs` directly to `update`, or maintain `MenuInputs` with

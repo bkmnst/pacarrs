@@ -51,15 +51,19 @@ beside the executable (beside the `.app` on macOS). Free play is enabled by defa
 
 ## Controls
 
-| Action | Player 1 | Player 2 |
+| Action | Keyboard (P1) | Gamepad |
 | --- | --- | --- |
-| Move | Arrow keys | R / F / D / G |
-| Buttons 1–3 | Left Ctrl / Left Alt / Space | A / S / Q |
-| Start | 1 | 2 |
-| Coin | 5 | 6 |
+| Move | Arrow keys | D-pad / left stick |
+| Buttons 1–3 | Z / X / C | South / East / West |
+| Start | Enter | Start |
+| Coin | 5 | North (Y / Triangle) |
+| Pause menu | Esc | Select / Back |
 
-Gamepads use the D-pad or left stick, face buttons, Select for coins and Start
-to join. F11 or Alt+Enter toggles fullscreen. Esc opens the SDL3 pause menu; QUIT, window close or Cmd+Q/Alt+F4 exits. See [the player guide](crates/pacman-arrangement/PLAYING.md)
+Keyboard keys refer to physical positions, independent of the active layout.
+The keyboard preset controls P1; gamepads support both players. Standard older
+bindings migrate automatically; custom keyboard bindings are preserved.
+F11 or Alt+Enter toggles fullscreen. Esc or Select/Back opens the SDL3 pause
+menu; QUIT, window close or Cmd+Q/Alt+F4 exits. See [the player guide](crates/pacman-arrangement/PLAYING.md)
 for settings, saves and platform packaging.
 
 ## Development
@@ -104,9 +108,8 @@ Build the optional legacy frontend with
 `--no-default-features --features desktop,audio,gamepad`.
 
 VIDEO defaults to native 7:9, with optional arcade 3:4 correction. INTEGER or
-SMOOTH filtering also applies to the pause menu. The optional `crt` feature
-provides a fixed GPU CRT effect; use `--no-default-features --features sdl3`
-for SDL without the effect. PRACTICE opens world/boss selection directly.
+SMOOTH filtering also applies to the pause menu. PRACTICE opens world/boss
+selection directly.
 Free Play and corrected names default to ON in windowed play;
 Run-Ahead defaults to OFF and remains optional;
 headless/oracle runs retain original gameplay.

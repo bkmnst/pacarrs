@@ -48,7 +48,6 @@ pub enum Setting {
     Aspect,
     Scaling,
     Rotation,
-    Crt,
     VSync,
     RunAhead,
     SidePanels,
@@ -57,14 +56,12 @@ pub enum Setting {
     Pitch,
     FixGhostNames,
     SkipIntro,
-    Rumble,
 }
 impl Setting {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 11] = [
         Self::Aspect,
         Self::Scaling,
         Self::Rotation,
-        Self::Crt,
         Self::VSync,
         Self::RunAhead,
         Self::SidePanels,
@@ -73,14 +70,12 @@ impl Setting {
         Self::Pitch,
         Self::FixGhostNames,
         Self::SkipIntro,
-        Self::Rumble,
     ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Aspect => "ASPECT",
             Self::Scaling => "SCALING",
             Self::Rotation => "ROTATION",
-            Self::Crt => "CRT",
             Self::VSync => "VSYNC",
             Self::RunAhead => "RUN-AHEAD",
             Self::SidePanels => "SIDE PANELS",
@@ -89,7 +84,6 @@ impl Setting {
             Self::Pitch => "PITCH",
             Self::FixGhostNames => "FIX GHOST NAMES",
             Self::SkipIntro => "SKIP INTRO",
-            Self::Rumble => "RUMBLE",
         }
     }
     fn count(self) -> u16 {
@@ -119,12 +113,12 @@ impl Setting {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    values: [u16; 13],
+    values: [u16; 11],
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            values: [0, 0, 0, 0, 1, 0, 0, 100, 0, 0, 1, 0, 1],
+            values: [0, 0, 0, 1, 0, 0, 100, 0, 0, 1, 0],
         }
     }
 }
@@ -184,10 +178,16 @@ impl Repeat {
     }
 }
 
-const ENHANCEMENT_SETTINGS: [Setting; 4] = [
+const VIDEO_SETTINGS: [Setting; 4] = [
+    Setting::Aspect,
+    Setting::Scaling,
+    Setting::Rotation,
+    Setting::VSync,
+];
+const AUDIO_SETTINGS: [Setting; 3] = [Setting::Volume, Setting::Mute, Setting::Pitch];
+const ENHANCEMENT_SETTINGS: [Setting; 3] = [
     Setting::FixGhostNames,
     Setting::SkipIntro,
-    Setting::Rumble,
     Setting::RunAhead,
 ];
 
@@ -196,7 +196,6 @@ const ENHANCEMENT_SETTINGS: [Setting; 4] = [
 #[derive(Debug, Clone)]
 pub struct OsdMenu {
     pub settings: Settings,
-    video_settings: Vec<Setting>,
     page: MenuPage,
     selected: usize,
     repeats: [Repeat; 6],
@@ -213,24 +212,12 @@ impl OsdMenu {
     pub fn new(settings: Settings) -> Self {
         Self {
             settings,
-            video_settings: Setting::ALL[..5].to_vec(),
             page: MenuPage::Main,
             selected: 0,
             repeats: std::array::from_fn(|_| Repeat::default()),
             dips: DipOptions::default(),
             dip_values: Vec::new(),
             open: false,
-        }
-    }
-    /// Frontends without the optional effect omit its control entirely.
-    pub fn set_crt_available(&mut self, available: bool) {
-        self.video_settings = Setting::ALL[..5]
-            .iter()
-            .copied()
-            .filter(|s| available || *s != Setting::Crt)
-            .collect();
-        if self.page == MenuPage::Video {
-            self.selected = self.selected.min(self.video_settings.len() - 1);
         }
     }
     pub fn set_dips(&mut self, options: DipOptions, image: &[u8; 0x800]) {
@@ -275,7 +262,7 @@ impl OsdMenu {
     fn count(&self) -> usize {
         match self.page {
             MenuPage::Main => 8,
-            MenuPage::Video => self.video_settings.len(),
+            MenuPage::Video => VIDEO_SETTINGS.len(),
             MenuPage::Audio => 3,
             MenuPage::ArcadeDips => self.dips.0.len().max(1),
             MenuPage::Enhancements => ENHANCEMENT_SETTINGS.len(),
@@ -376,8 +363,8 @@ impl OsdMenu {
         } else {
             let setting = match self.page {
                 MenuPage::Enhancements => ENHANCEMENT_SETTINGS[self.selected],
-                MenuPage::Audio => Setting::ALL[7 + self.selected],
-                _ => self.video_settings[self.selected],
+                MenuPage::Audio => AUDIO_SETTINGS[self.selected],
+                _ => VIDEO_SETTINGS[self.selected],
             };
             let old = self.settings.get(setting);
             let value = if matches!(setting, Setting::Volume) {
@@ -447,9 +434,9 @@ impl OsdMenu {
                     .into(),
                 MenuPage::Video | MenuPage::Audio => {
                     let setting = if self.page == MenuPage::Audio {
-                        Setting::ALL[i + 7]
+                        AUDIO_SETTINGS[i]
                     } else {
-                        self.video_settings[i]
+                        VIDEO_SETTINGS[i]
                     };
                     format!(
                         "{}: {}",

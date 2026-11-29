@@ -184,7 +184,6 @@ impl Session {
                         (Aspect, u16::from(s.aspect_mode == "crt_3_4")),
                         (Scaling, u16::from(s.scaling == "smooth")),
                         (Rotation, s.rotation / 90),
-                        (Crt, u16::from(s.crt)),
                         (VSync, u16::from(s.vsync)),
                         (RunAhead, u16::from(s.run_ahead)),
                         (Volume, s.volume),
@@ -195,7 +194,6 @@ impl Session {
                         ),
                         (FixGhostNames, u16::from(s.fix_ghost_names)),
                         (SkipIntro, u16::from(s.skip_intro)),
-                        (Rumble, u16::from(s.rumble)),
                     ] {
                         values.set(setting, value);
                     }
@@ -242,7 +240,6 @@ impl Session {
                                     s.scaling = if value == 0 { "integer" } else { "smooth" }.into()
                                 }
                                 Setting::Rotation => s.rotation = value * 90,
-                                Setting::Crt => s.crt = value != 0,
                                 Setting::VSync => s.vsync = value != 0,
                                 Setting::RunAhead => s.run_ahead = value != 0,
                                 Setting::Volume => s.volume = value,
@@ -256,7 +253,6 @@ impl Session {
                                 }
                                 Setting::FixGhostNames => s.fix_ghost_names = value != 0,
                                 Setting::SkipIntro => s.skip_intro = value != 0,
-                                Setting::Rumble => s.rumble = value != 0,
                                 _ => {}
                             }
                             if let Some(path) = &self.session.writable_settings {
@@ -269,10 +265,6 @@ impl Session {
                 }
                 fn presentation_ready(&self) -> bool {
                     self.session.presentation.ready()
-                }
-                fn rumble(&mut self) -> bool {
-                    std::mem::take(&mut self.session.enhancements.haptic)
-                        && self.session.settings.rumble
                 }
 
                 fn step(
@@ -337,7 +329,6 @@ impl Session {
                 rotation: self.settings.rotation,
                 square_pixels: self.settings.aspect_mode == "pixel_7_9",
                 smooth: self.settings.scaling == "smooth",
-                crt: self.settings.crt,
                 fullscreen: self.settings.fullscreen,
                 vsync: self.settings.vsync,
                 run_ahead: self.settings.run_ahead,

@@ -1,27 +1,27 @@
 use ncv2_input::{Bindings, CabinetInputs, HostInput};
 use sdl3::{
     gamepad::{Axis, Button, Gamepad},
-    keyboard::Keycode,
+    keyboard::Scancode,
 };
 use std::collections::HashSet;
 
-pub fn key_name(key: Keycode) -> String {
+pub fn scancode_name(key: Scancode) -> String {
     match key {
-        Keycode::Up => "ArrowUp".into(),
-        Keycode::Down => "ArrowDown".into(),
-        Keycode::Left => "ArrowLeft".into(),
-        Keycode::Right => "ArrowRight".into(),
-        Keycode::LCtrl => "ControlLeft".into(),
-        Keycode::RCtrl => "ControlRight".into(),
-        Keycode::LAlt => "AltLeft".into(),
-        Keycode::RAlt => "AltRight".into(),
-        Keycode::LShift => "ShiftLeft".into(),
-        Keycode::RShift => "ShiftRight".into(),
-        Keycode::LGui => "MetaLeft".into(),
-        Keycode::RGui => "MetaRight".into(),
-        Keycode::Return => "Enter".into(),
+        Scancode::Up => "ArrowUp".into(),
+        Scancode::Down => "ArrowDown".into(),
+        Scancode::Left => "ArrowLeft".into(),
+        Scancode::Right => "ArrowRight".into(),
+        Scancode::LCtrl => "ControlLeft".into(),
+        Scancode::RCtrl => "ControlRight".into(),
+        Scancode::LAlt => "AltLeft".into(),
+        Scancode::RAlt => "AltRight".into(),
+        Scancode::LShift => "ShiftLeft".into(),
+        Scancode::RShift => "ShiftRight".into(),
+        Scancode::LGui => "MetaLeft".into(),
+        Scancode::RGui => "MetaRight".into(),
+        Scancode::Return => "Enter".into(),
         _ => {
-            let name = key.name();
+            let name = key.name().to_owned();
             if name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic() {
                 format!("Key{}", name.to_uppercase())
             } else if name.len() == 1 && name.as_bytes()[0].is_ascii_digit() {
@@ -61,6 +61,11 @@ pub fn key_name(key: Keycode) -> String {
             }
         }
     }
+}
+
+/// Select/Back is reserved for the host menu and never enters cabinet inputs.
+pub fn pause_button(mut down: impl FnMut(Button) -> bool) -> bool {
+    down(Button::Back)
 }
 
 pub fn resolve(
@@ -112,7 +117,6 @@ fn report_pad(
         ("West", Button::West),
         ("North", Button::North),
         ("Start", Button::Start),
-        ("Select", Button::Back),
         ("Guide", Button::Guide),
         ("Mode", Button::Guide),
         ("LeftShoulder", Button::LeftShoulder),
@@ -147,6 +151,24 @@ mod tests {
     use super::*;
     use ncv2_input::Action;
     #[test]
+    fn select_alone_controls_menu_and_is_not_a_coin() {
+        for button in [Button::Start, Button::Guide, Button::South] {
+            assert!(!pause_button(|b| b == button));
+        }
+        assert!(pause_button(|b| b == Button::Back));
+        for player in [1, 2] {
+            let mut held = vec![];
+            report_pad(&mut held, player, [0, 0], |b| b == Button::Back, |_| 0);
+            assert_eq!(Bindings::default().resolve(&held), CabinetInputs::default());
+            report_pad(&mut held, player, [0, 0], |b| b == Button::North, |_| 0);
+            assert!(Bindings::default().resolve(&held).is_down(if player == 1 {
+                Action::Coin1
+            } else {
+                Action::Coin2
+            }));
+        }
+    }
+    #[test]
     fn pad_faces_and_custom_binding_for_both_players() {
         for (player, actions) in [
             (1, [Action::P1Button1, Action::P1Button2, Action::P1Button3]),
@@ -175,34 +197,56 @@ mod tests {
         }
     }
     #[test]
-    fn keyboard_players_and_custom_bindings() {
+    fn keyboard_p1_and_custom_bindings() {
         let mut bindings = Bindings::default();
         for (key, action) in [
-            (Keycode::LCtrl, Action::P1Button1),
-            (Keycode::LAlt, Action::P1Button2),
-            (Keycode::Space, Action::P1Button3),
-            (Keycode::R, Action::P2Up),
-            (Keycode::F, Action::P2Down),
-            (Keycode::D, Action::P2Left),
-            (Keycode::G, Action::P2Right),
-            (Keycode::A, Action::P2Button1),
-            (Keycode::S, Action::P2Button2),
-            (Keycode::Q, Action::P2Button3),
+            (Scancode::Up, Action::P1Up),
+            (Scancode::Down, Action::P1Down),
+            (Scancode::Left, Action::P1Left),
+            (Scancode::Right, Action::P1Right),
+            (Scancode::Z, Action::P1Button1),
+            (Scancode::X, Action::P1Button2),
+            (Scancode::C, Action::P1Button3),
+            (Scancode::Return, Action::P1Start),
         ] {
             assert!(
                 resolve(
                     &bindings,
-                    &HashSet::from([HostInput::Key(key_name(key))]),
+                    &HashSet::from([HostInput::Key(scancode_name(key))]),
                     &[],
                     &[[0; 2]; 2]
                 )
                 .is_down(action)
             );
         }
+        for key in [
+            Scancode::LCtrl,
+            Scancode::LAlt,
+            Scancode::Space,
+            Scancode::_1,
+            Scancode::_2,
+            Scancode::R,
+            Scancode::F,
+            Scancode::D,
+            Scancode::G,
+            Scancode::A,
+            Scancode::S,
+            Scancode::Q,
+        ] {
+            assert_eq!(
+                resolve(
+                    &bindings,
+                    &HashSet::from([HostInput::Key(scancode_name(key))]),
+                    &[],
+                    &[[0; 2]; 2]
+                ),
+                CabinetInputs::default()
+            );
+        }
         bindings.map = vec![(HostInput::Key("KeyQ".into()), Action::P1Start)];
         let state = resolve(
             &bindings,
-            &HashSet::from([HostInput::Key(key_name(Keycode::Q))]),
+            &HashSet::from([HostInput::Key(scancode_name(Scancode::Q))]),
             &[],
             &[[0; 2]; 2],
         );

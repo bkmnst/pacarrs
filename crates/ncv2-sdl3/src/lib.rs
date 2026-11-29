@@ -3,8 +3,6 @@ mod input;
 mod startup;
 pub use startup::{request_rom, show_fatal};
 mod activity;
-#[cfg(feature = "crt")]
-mod crt;
 mod diagnostics;
 mod presentation;
 mod timing;
@@ -17,7 +15,7 @@ use ncv2_osd::{MenuInputs, OsdAction, OsdMenu, RomFont, Setting, Surface, ToastQ
 use sdl3::{
     audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream},
     event::Event,
-    keyboard::Keycode,
+    keyboard::Scancode,
     pixels::PixelFormat,
     render::FRect,
 };
@@ -92,9 +90,6 @@ pub trait Game {
     fn presentation_ready(&self) -> bool {
         true
     }
-    fn rumble(&mut self) -> bool {
-        false
-    }
 
     /// Native live games can transfer a booted H8/C352 to the device. Replays
     /// and hybrid dispatchers keep the deterministic queued path by default.
@@ -152,7 +147,6 @@ pub struct Settings {
     pub rotation: u16,
     pub square_pixels: bool,
     pub smooth: bool,
-    pub crt: bool,
     pub fullscreen: bool,
     pub vsync: bool,
     pub run_ahead: bool,
@@ -168,7 +162,6 @@ impl Default for Settings {
             rotation: 90,
             square_pixels: true,
             smooth: false,
-            crt: false,
             fullscreen: false,
             vsync: !cfg!(target_os = "macos"),
             run_ahead: false,
@@ -201,14 +194,6 @@ pub fn run(
         .build()?;
     let mut canvas = video::canvas(window, video.current_video_driver() != "dummy")?;
     let output = video::Output::new(&canvas)?;
-    #[cfg(feature = "crt")]
-    let crt = match crt::Crt::new(&canvas) {
-        Ok(pass) => Some(pass),
-        Err(error) => {
-            eprintln!("CRT unavailable: {error:#}");
-            None
-        }
-    };
     let mut vsync = settings.vsync;
     configure_vsync(&canvas, vsync)?;
     // The SDL wrapper does not expose SDL_GetRendererName yet. The returned
@@ -241,10 +226,6 @@ pub fn run(
     let mut texture_index = 0usize;
     let font = game.osd_font();
     let mut menu = game.osd_menu();
-    #[cfg(feature = "crt")]
-    menu.set_crt_available(crt.is_some());
-    #[cfg(not(feature = "crt"))]
-    menu.set_crt_available(false);
     let mut toasts = ToastQueue::default();
     let mut overlay_size = (320usize, 224usize);
     let mut overlay = creator.create_texture_streaming(PixelFormat::ARGB8888, 320, 224)?;
@@ -362,10 +343,7 @@ pub fn run(
     canvas.window_mut().set_fullscreen(fullscreen)?;
     let mut mouse_activity = std::time::Instant::now();
     let mut clock = timing::FrameClock::new(std::time::Instant::now());
-    eprintln!(
-        "video: SDL3 renderer={renderer}, vsync={vsync}, game_hz={:.5}",
-        clock.rate()
-    );
+    eprintln!("video: SDL3 renderer={renderer}, vsync={vsync}");
     let mut diagnostics = if std::env::var_os("NCV2_PERF").is_some_and(|v| v != "0") {
         let path = settings.screenshots.with_file_name("performance.csv");
         eprintln!("performance log: {}", path.display());
@@ -381,6 +359,7 @@ pub fn run(
     };
     let mut previous_present = std::time::Instant::now();
     let mut texture_ready = false;
+    let mut reported_period = None;
     'running: loop {
         let start = std::time::Instant::now();
         output.wait_before_input(&canvas)?;
@@ -396,7 +375,7 @@ pub fn run(
                     menu_keys = MenuInputs::default();
                 }
                 Event::KeyDown {
-                    keycode: Some(Keycode::Return),
+                    scancode: Some(Scancode::Return),
                     keymod,
                     repeat: false,
                     ..
@@ -430,7 +409,7 @@ pub fn run(
                 }
                 Event::Quit { .. } => break 'running,
                 Event::KeyDown {
-                    keycode: Some(Keycode::F9),
+                    scancode: Some(Scancode::F9),
                     repeat: false,
                     ..
                 } => {
@@ -467,7 +446,7 @@ pub fn run(
                     })?;
                 }
                 Event::KeyDown {
-                    keycode: Some(Keycode::F12),
+                    scancode: Some(Scancode::F12),
                     repeat: false,
                     ..
                 } => {
@@ -502,7 +481,7 @@ pub fn run(
                     toasts.push("SCREENSHOT SAVED", std::time::Duration::from_millis(900));
                 }
                 Event::KeyDown {
-                    keycode: Some(Keycode::Q),
+                    scancode: Some(Scancode::Q),
                     keymod,
                     ..
                 } if keymod
@@ -511,7 +490,7 @@ pub fn run(
                     break 'running;
                 }
                 Event::KeyDown {
-                    keycode: Some(Keycode::F4),
+                    scancode: Some(Scancode::F4),
                     keymod,
                     ..
                 } if keymod
@@ -520,7 +499,7 @@ pub fn run(
                     break 'running;
                 }
                 Event::KeyDown {
-                    keycode: Some(Keycode::Escape),
+                    scancode: Some(Scancode::Escape),
                     repeat: false,
                     ..
                 } if !menu.is_open() => {
@@ -529,7 +508,7 @@ pub fn run(
                     open_requested = true;
                 }
                 Event::KeyDown {
-                    keycode: Some(Keycode::F11),
+                    scancode: Some(Scancode::F11),
                     repeat: false,
                     ..
                 } => {
@@ -537,13 +516,15 @@ pub fn run(
                     canvas.window_mut().set_fullscreen(fullscreen)?;
                 }
                 Event::KeyDown {
-                    keycode: Some(key), ..
+                    scancode: Some(key),
+                    ..
                 }
                 | Event::KeyUp {
-                    keycode: Some(key), ..
+                    scancode: Some(key),
+                    ..
                 } => {
                     let down = matches!(event, Event::KeyDown { .. });
-                    let name = input::key_name(key);
+                    let name = input::scancode_name(key);
                     menu_keys.set_key(&name, down);
                     if down {
                         menu_pulses.set_key(&name, true);
@@ -575,10 +556,9 @@ pub fn run(
             );
         }
         let cabinet = input::resolve(&settings.bindings, &keys, &pads, &directions);
-        let pad_pause = pads.iter().any(|(_, pad)| {
-            use sdl3::gamepad::Button;
-            pad.button(Button::Guide) || (pad.button(Button::Back) && pad.button(Button::Start))
-        });
+        let pad_pause = pads
+            .iter()
+            .any(|(_, pad)| input::pause_button(|b| pad.button(b)));
         let mut held = MenuInputs::from(cabinet);
         held.up |= menu_keys.up || menu_pulses.up;
         held.down |= menu_keys.down || menu_pulses.down;
@@ -613,7 +593,6 @@ pub fn run(
                             }
                         }
                         Setting::Rotation => settings.rotation = value * 90,
-                        Setting::Crt => settings.crt = value != 0,
                         Setting::VSync => {
                             configure_vsync(&canvas, value != 0)?;
                             vsync = value != 0;
@@ -742,13 +721,17 @@ pub fn run(
                 drop(game.drain_audio());
             }
         }
-        if steps > 0 && game.rumble() {
-            for (_, pad) in &mut pads {
-                let _ = pad.set_rumble(6000, 10000, 90);
-            }
-        }
         if steps > 0 {
             clock.complete_steps(board_time, steps);
+            let period = board_time / steps;
+            if reported_period != Some(period) {
+                eprintln!(
+                    "timing: board_hz={:.5}, board_frame_ms={:.5}",
+                    clock.rate(),
+                    period.as_secs_f64() * 1000.0
+                );
+                reported_period = Some(period);
+            }
             if let Some(log) = &mut diagnostics {
                 log.change_game_rate(clock.rate())?;
             }
@@ -795,12 +778,6 @@ pub fn run(
         canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
         canvas.clear();
         if texture_ready {
-            #[cfg(feature = "crt")]
-            if settings.crt
-                && let Some(crt) = &crt
-            {
-                crt.begin(settings.rotation, height)?;
-            }
             canvas.copy_ex(
                 &textures[texture_index],
                 None,
@@ -810,12 +787,6 @@ pub fn run(
                 false,
                 false,
             )?;
-        }
-        #[cfg(feature = "crt")]
-        if settings.crt
-            && let Some(crt) = &crt
-        {
-            crt.end()?;
         }
         if let Some(bezel) = &bezel {
             canvas.copy(bezel, None, None)?;
@@ -888,7 +859,7 @@ pub fn run(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    pub(crate) static SDL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static SDL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test]
     fn padded_texture_rows_preserve_native_pixels() {
         struct Pattern;
@@ -1008,7 +979,7 @@ mod tests {
             // The wrapper cannot serialize keyboard events yet. SDL copies this
             // fully initialized event synchronously; no pointers cross threads.
             #[allow(unsafe_code)]
-            let tap = |key: Keycode| {
+            let tap = |key: Scancode| {
                 for down in [true, false] {
                     let mut event: sdl3::sys::events::SDL_Event = unsafe { std::mem::zeroed() };
                     event.key = sdl3::sys::events::SDL_KeyboardEvent {
@@ -1017,7 +988,7 @@ mod tests {
                         } else {
                             sdl3::sys::events::SDL_EVENT_KEY_UP
                         },
-                        key: key.into(),
+                        scancode: key.into(),
                         down,
                         ..Default::default()
                     };
@@ -1026,15 +997,15 @@ mod tests {
             };
             let wait = || std::thread::sleep(std::time::Duration::from_millis(150));
             wait();
-            tap(Keycode::Escape);
+            tap(Scancode::Escape);
             wait();
             let frozen = count.load(Ordering::SeqCst);
             wait();
             let still_frozen = count.load(Ordering::SeqCst);
-            tap(Keycode::Escape);
+            tap(Scancode::Escape);
             wait();
             let resumed = count.load(Ordering::SeqCst);
-            tap(Keycode::Q);
+            tap(Scancode::Q);
             wait();
             let after_q = count.load(Ordering::SeqCst);
             sender.push_event(Event::Quit { timestamp: 0 }).unwrap();
@@ -1055,6 +1026,94 @@ mod tests {
         assert_eq!(frozen, still_frozen);
         assert!(resumed > frozen);
         assert!(after_q > resumed);
+    }
+
+    #[test]
+    fn physical_key_survives_foreign_symbols_and_layout_change_on_release() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let _guard = SDL_TEST.lock().unwrap();
+        sdl3::hint::set("SDL_VIDEO_DRIVER", "dummy");
+        let sdl = sdl3::init().unwrap();
+        let sender = sdl.event().unwrap().event_sender();
+        let pressed = Arc::new(AtomicBool::new(false));
+        let ready = Arc::new(AtomicBool::new(false));
+        struct Controls(Arc<AtomicBool>, Arc<AtomicBool>);
+        impl Game for Controls {
+            fn step(&mut self, input: CabinetInputs) -> Result<std::time::Duration> {
+                self.1.store(true, Ordering::SeqCst);
+                self.0.store(
+                    input.is_down(ncv2_input::Action::P1Button1),
+                    Ordering::SeqCst,
+                );
+                Ok(std::time::Duration::from_secs_f64(1.0 / 60.0))
+            }
+            fn render(&mut self, pixels: &mut [u32]) {
+                pixels.fill(0xff000000);
+            }
+            fn drain_audio(&mut self) -> Vec<[i16; 2]> {
+                vec![]
+            }
+        }
+        let observed = pressed.clone();
+        let ready_for_events = ready.clone();
+        let driver = std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(|| {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while !ready_for_events.load(Ordering::SeqCst) {
+                    assert!(std::time::Instant::now() < until, "frontend did not start");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                #[allow(unsafe_code)]
+                let send = |symbol: u32, down: bool| {
+                    let mut event: sdl3::sys::events::SDL_Event = unsafe { std::mem::zeroed() };
+                    event.key = sdl3::sys::events::SDL_KeyboardEvent {
+                        r#type: if down {
+                            sdl3::sys::events::SDL_EVENT_KEY_DOWN
+                        } else {
+                            sdl3::sys::events::SDL_EVENT_KEY_UP
+                        },
+                        scancode: Scancode::Z.into(),
+                        key: sdl3::sys::keycode::SDL_Keycode(symbol),
+                        down,
+                        ..Default::default()
+                    };
+                    assert!(unsafe { sdl3::sys::events::SDL_PushEvent(&mut event) });
+                };
+                let wait_for = |down: bool| {
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                    while observed.load(Ordering::SeqCst) != down {
+                        assert!(
+                            std::time::Instant::now() < until,
+                            "physical Z state did not become {down}"
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                };
+                // QWERTY, QWERTZ and Cyrillic Я: the physical key is unchanged.
+                for symbol in [b'z' as u32, b'y' as u32, 0x044f] {
+                    send(symbol, true);
+                    wait_for(true);
+                    send(0x044f, false);
+                    wait_for(false);
+                }
+            });
+            sender.push_event(Event::Quit { timestamp: 0 }).unwrap();
+            result.unwrap();
+        });
+        let result = run(
+            &mut Controls(pressed, ready),
+            "physical keyboard test",
+            false,
+            &Settings {
+                vsync: false,
+                ..Default::default()
+            },
+        );
+        driver.join().unwrap();
+        result.unwrap();
     }
 
     #[test]

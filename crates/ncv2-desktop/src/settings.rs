@@ -16,9 +16,6 @@ pub struct Settings {
     pub aspect_mode: String,
     pub scaling: String,
     pub rotation: u16,
-    pub scanlines: f32,
-    /// Optional frontend CRT postprocessing.
-    pub crt: bool,
     pub bezel_path: Option<PathBuf>,
     pub stick_mode: ncv2_input::StickMode,
     pub stick_deadzone: f32,
@@ -33,7 +30,6 @@ pub struct Settings {
     pub bindings: Bindings,
     pub fix_ghost_names: bool,
     pub skip_intro: bool,
-    pub rumble: bool,
     pub volume: u16,
     pub muted: bool,
     /// Operator free-play option applied when a game window opens.
@@ -49,8 +45,6 @@ impl Default for Settings {
             aspect_mode: "pixel_7_9".into(),
             scaling: "integer".into(),
             rotation: 90,
-            scanlines: 0.0,
-            crt: false,
             bezel_path: None,
             stick_mode: ncv2_input::StickMode::FourWay,
             stick_deadzone: 0.35,
@@ -62,7 +56,6 @@ impl Default for Settings {
             bindings: Bindings::default(),
             fix_ghost_names: true,
             skip_intro: false,
-            rumble: true,
             volume: 100,
             muted: false,
             free_play: true,
@@ -127,12 +120,10 @@ mod tests {
         assert!(settings.fix_ghost_names);
         assert!(!settings.run_ahead);
         assert!(!settings.skip_intro);
-        assert!(settings.rumble);
         let configured = Settings {
             fix_ghost_names: false,
             run_ahead: true,
             skip_intro: true,
-            rumble: false,
             ..settings
         };
         assert_eq!(

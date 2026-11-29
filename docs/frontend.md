@@ -54,11 +54,9 @@ vsync = false          # macOS example; omit to use the platform default
 aspect_mode = "pixel_7_9" # native default; or "crt_3_4"
 scaling = "integer"    # or "smooth"
 rotation = 90          # 0, 90, 180, 270
-crt = false           # optional fixed GPU scanline/RGB-mask profile
 run_ahead = false     # optional one-frame speculative presentation
 fix_ghost_names = true
 skip_intro = false
-rumble = true
 volume = 100          # 0..100
 muted = false
 # bezel_path = "/path/to/overlay.png"
@@ -119,13 +117,19 @@ On macOS a scoped UserInteractive process activity requests timing precision
 while playing; pause and exit end that activity. It does not select CPU cores
 or disable Low Power Mode.
 
-SDL keys use `bindings`: arrows and R/F/D/G move P1/P2; LCtrl/LAlt/Space
-and A/S/Q are buttons 1–3; 1/2 start, 5/6 coin; F11 or Alt+Enter fullscreen,
-F9 toggles VSync and starts timing capture, F12 saves a PNG in screenshots/, Escape
-pause menu; QUIT, Cmd+Q/Alt+F4 or window close quits. Two SDL gamepads supply D-pad/left
-stick, Start and Back (coin). Disconnected controllers are removed before
-constructing each frame's controls. CRT is an optional GPU fragment-shader
-pass; an optional RGB/RGBA PNG bezel overlays the output.
+SDL uses physical scancodes for bindings and shortcuts. The default keyboard
+controls P1: arrows move, Z/X/C are buttons 1–3, Enter starts, 5 inserts a coin.
+F11 or Alt+Enter toggles fullscreen, F9 toggles VSync and starts timing capture,
+F12 saves a screenshot, and Escape opens the pause menu. Select/Back alone
+opens the menu on either gamepad and never enters cabinet inputs. Start joins;
+North (Y/Triangle) inserts a coin. The second gamepad controls P2. Disconnected
+controllers are removed before constructing each frame's controls.
+
+Loading an unchanged old keyboard preset replaces it with the new preset,
+while retaining custom gamepad bindings. Custom keyboard maps remain intact.
+Old standard Select-to-coin bindings move to North unless that button already
+has a custom assignment. The optional legacy desktop already uses physical
+key codes and shares the new default bindings.
 
 For host performance diagnosis, press F9 (usually Fn+F9 on a Mac) to toggle
 VSync and start `performance.csv` next to the app. Press it again to compare
@@ -227,27 +231,12 @@ stage boot and through skipped instructions. The original board and sound
 initialization still execute normally. Speculative presentation also rejects
 skipped-instruction frames. This changes presentation only.
 
-The `crt` Cargo feature is enabled by default and includes the isolated
-`ncv2-sdl3::crt` module and its shaders. It uses SDL 3.4 GPU render state:
-SPIR-V on Vulkan, MSL on Metal and runtime-compiled DXBC SM5.1 on D3D12.
-The fixed profile applies subtle scanlines and an RGB mask without curvature.
-The UI is drawn after the effect. Unsupported renderers omit the CRT control.
-
-Build SDL without the effect with
-`cargo build -p pacman-arrangement --no-default-features --features sdl3`.
 Core/portable builds use `--no-default-features` and do not depend on SDL or
-OSD at all. A future handheld frontend owns its own screen-fitting policy;
-no desktop effects are required by the core. The legacy `scanlines` setting
-is retained only for old desktop preferences; SDL uses the boolean `crt`.
+OSD. A future handheld frontend owns its own screen-fitting policy. The SDL
+frontend supports INTEGER/SMOOTH filtering without extra shader effects.
 
-`tools/build-crt-shader.sh` regenerates the checked-in SPIR-V using
-`glslangValidator` and validates it with `spirv-val`. Neither tool is needed
-for normal builds. Windows shader compilation is covered by a GPU-independent
-unit test. Linux can test the complete pass with an offscreen Vulkan device.
-
-The SDL host uses the same GPU presentation path with and without the CRT
-feature. It explicitly limits frames in flight to one (also the bundled SDL
-GPU renderer's existing default), then calls `SDL_WaitForGPUSwapchain` before
+The SDL host uses GPU presentation. It explicitly limits frames in flight
+to one (also the bundled SDL GPU renderer's existing default), then calls `SDL_WaitForGPUSwapchain` before
 polling input each iteration. This moves the wait for prior presenting GPU
 commands ahead of input sampling. It does not promise a wait for physical
 scanout; image acquisition and the compositor can still add latency.
@@ -260,3 +249,10 @@ from `present_ms`. These measure host waits, not button-to-photon latency.
 For a windowed GPU smoke test, set `NCV2_SDL_TEST_VIDEO` to a working SDL
 video driver and run `cargo test -p ncv2-sdl3 streaming_renderer -- --nocapture`.
 Without that variable the test uses SDL's dummy software driver.
+
+Game speed comes from the board CRTC, not the host refresh rate. The configured
+384 x 264 pixel clocks at 6,144,000 Hz give a 16.5 ms game step (60.6060606 Hz).
+Each host present can advance zero, one or multiple complete game steps. Timing
+unit tests cover 30/60/120 Hz presentation. The startup log prints `board_hz`
+after the first completed step; the provisional 60 Hz clock no longer appears
+as if it were a measurement of the board.

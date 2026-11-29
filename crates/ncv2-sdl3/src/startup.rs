@@ -1,6 +1,6 @@
 //! Desktop setup and fatal diagnostics, available before a game exists.
 use anyhow::{Result, anyhow};
-use sdl3::{event::Event, keyboard::Keycode, pixels::Color};
+use sdl3::{event::Event, keyboard::Scancode, pixels::Color};
 use std::path::PathBuf;
 
 /// Wait for a dropped file; validation failures remain visible until retry.
@@ -19,7 +19,7 @@ pub fn request_rom<T>(
             match event {
                 Event::Quit { .. }
                 | Event::KeyDown {
-                    keycode: Some(Keycode::Q | Keycode::Escape),
+                    scancode: Some(Scancode::Q | Scancode::Escape),
                     ..
                 } => return Ok(None),
                 Event::DropFile { filename, .. } => match validate(filename.into()) {

@@ -173,7 +173,7 @@ impl CabinetInputs {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostInput {
-    /// A keyboard key, by the front end's stable key name
+    /// A physical keyboard key, by the front end's stable scancode name
     /// (e.g. `"ArrowUp"`, `"KeyZ"`, `"Digit5"`).
     Key(String),
     /// A gamepad button by name (e.g. `"South"`), on any connected pad
@@ -185,36 +185,99 @@ pub enum HostInput {
 
 /// Host-input to cabinet-control mapping, persisted in the settings file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredBindings")]
 pub struct Bindings {
     pub map: Vec<(HostInput, Action)>,
 }
 
+const KEYBOARD: &[(&str, Action)] = &[
+    ("ArrowUp", Action::P1Up),
+    ("ArrowDown", Action::P1Down),
+    ("ArrowLeft", Action::P1Left),
+    ("ArrowRight", Action::P1Right),
+    ("KeyZ", Action::P1Button1),
+    ("KeyX", Action::P1Button2),
+    ("KeyC", Action::P1Button3),
+    ("Enter", Action::P1Start),
+    ("Digit5", Action::Coin1),
+    ("Digit9", Action::Service),
+    ("F2", Action::Test),
+];
+const LEGACY_KEYBOARD: &[(&str, Action)] = &[
+    ("ArrowUp", Action::P1Up),
+    ("ArrowDown", Action::P1Down),
+    ("ArrowLeft", Action::P1Left),
+    ("ArrowRight", Action::P1Right),
+    ("ControlLeft", Action::P1Button1),
+    ("AltLeft", Action::P1Button2),
+    ("Space", Action::P1Button3),
+    ("Digit1", Action::P1Start),
+    ("KeyR", Action::P2Up),
+    ("KeyF", Action::P2Down),
+    ("KeyD", Action::P2Left),
+    ("KeyG", Action::P2Right),
+    ("KeyA", Action::P2Button1),
+    ("KeyS", Action::P2Button2),
+    ("KeyQ", Action::P2Button3),
+    ("Digit2", Action::P2Start),
+    ("Digit5", Action::Coin1),
+    ("Digit6", Action::Coin2),
+    ("Digit9", Action::Service),
+    ("F2", Action::Test),
+];
+fn keyboard_map<'a>(
+    layout: &'a [(&'a str, Action)],
+) -> impl Iterator<Item = (HostInput, Action)> + 'a {
+    layout
+        .iter()
+        .map(|(key, action)| (HostInput::Key((*key).into()), *action))
+}
+#[derive(Deserialize)]
+struct StoredBindings {
+    map: Vec<(HostInput, Action)>,
+}
+impl From<StoredBindings> for Bindings {
+    fn from(stored: StoredBindings) -> Self {
+        let mut bindings = Self { map: stored.map };
+        let keyboard_count = bindings
+            .map
+            .iter()
+            .filter(|(i, _)| matches!(i, HostInput::Key(_)))
+            .count();
+        // Upgrade the complete old preset. Partial/custom keyboard maps stay intact.
+        if keyboard_count == LEGACY_KEYBOARD.len()
+            && keyboard_map(LEGACY_KEYBOARD).all(|entry| bindings.map.contains(&entry))
+        {
+            bindings
+                .map
+                .retain(|(i, _)| !matches!(i, HostInput::Key(_)));
+            bindings.map.splice(0..0, keyboard_map(KEYBOARD));
+        }
+        for (player, coin) in [(1, Action::Coin1), (2, Action::Coin2)] {
+            let select = HostInput::PadButton {
+                player,
+                button: "Select".into(),
+            };
+            let north = HostInput::PadButton {
+                player,
+                button: "North".into(),
+            };
+            let previous = (select, coin);
+            if bindings.map.contains(&previous) {
+                bindings.map.retain(|entry| entry != &previous);
+                if !bindings.map.iter().any(|(i, _)| i == &north) {
+                    bindings.map.push((north, coin));
+                }
+            }
+        }
+        bindings
+    }
+}
+
 impl Default for Bindings {
-    /// Defaults follow MAME's keyboard layout so players can reuse habits.
+    /// Single-player physical keyboard layout; both gamepads retain player bindings.
     fn default() -> Self {
-        let key = |name: &str, action| (HostInput::Key(name.to_owned()), action);
-        let mut map = vec![
-            key("ArrowUp", Action::P1Up),
-            key("ArrowDown", Action::P1Down),
-            key("ArrowLeft", Action::P1Left),
-            key("ArrowRight", Action::P1Right),
-            key("ControlLeft", Action::P1Button1),
-            key("AltLeft", Action::P1Button2),
-            key("Space", Action::P1Button3),
-            key("Digit1", Action::P1Start),
-            key("KeyR", Action::P2Up),
-            key("KeyF", Action::P2Down),
-            key("KeyD", Action::P2Left),
-            key("KeyG", Action::P2Right),
-            key("KeyA", Action::P2Button1),
-            key("KeyS", Action::P2Button2),
-            key("KeyQ", Action::P2Button3),
-            key("Digit2", Action::P2Start),
-            key("Digit5", Action::Coin1),
-            key("Digit6", Action::Coin2),
-            key("Digit9", Action::Service),
-            key("F2", Action::Test),
-        ];
+        let mut map: Vec<_> = keyboard_map(KEYBOARD).collect();
         for player in [1u8, 2] {
             let (up, down, left, right, b1, b2, b3, start) = if player == 1 {
                 (
@@ -270,14 +333,14 @@ impl Default for Bindings {
         map.push((
             HostInput::PadButton {
                 player: 1,
-                button: "Select".into(),
+                button: "North".into(),
             },
             Action::Coin1,
         ));
         map.push((
             HostInput::PadButton {
                 player: 2,
-                button: "Select".into(),
+                button: "North".into(),
             },
             Action::Coin2,
         ));
@@ -368,6 +431,101 @@ mod tests {
         assert!(bindings.resolve([&key, &pad]).is_down(Action::P1Left));
         assert!(bindings.resolve([&pad]).is_down(Action::P1Left));
         assert_eq!(bindings.resolve([]), CabinetInputs::default());
+    }
+
+    #[test]
+    fn old_preset_migrates_without_changing_custom_pad_binding() {
+        #[derive(Serialize, Deserialize)]
+        struct File {
+            bindings: Bindings,
+        }
+        let old_keys = [
+            ("ArrowUp", Action::P1Up),
+            ("ArrowDown", Action::P1Down),
+            ("ArrowLeft", Action::P1Left),
+            ("ArrowRight", Action::P1Right),
+            ("ControlLeft", Action::P1Button1),
+            ("AltLeft", Action::P1Button2),
+            ("Space", Action::P1Button3),
+            ("Digit1", Action::P1Start),
+            ("KeyR", Action::P2Up),
+            ("KeyF", Action::P2Down),
+            ("KeyD", Action::P2Left),
+            ("KeyG", Action::P2Right),
+            ("KeyA", Action::P2Button1),
+            ("KeyS", Action::P2Button2),
+            ("KeyQ", Action::P2Button3),
+            ("Digit2", Action::P2Start),
+            ("Digit5", Action::Coin1),
+            ("Digit6", Action::Coin2),
+            ("Digit9", Action::Service),
+            ("F2", Action::Test),
+        ];
+        let custom = (
+            HostInput::PadButton {
+                player: 2,
+                button: "RightShoulder".into(),
+            },
+            Action::P2Button3,
+        );
+        let mut bindings = Bindings::default();
+        bindings
+            .map
+            .retain(|(i, _)| !matches!(i, HostInput::Key(_)));
+        bindings.map.extend(
+            old_keys
+                .into_iter()
+                .map(|(k, a)| (HostInput::Key(k.into()), a)),
+        );
+        for (input, _) in &mut bindings.map {
+            if let HostInput::PadButton { button, .. } = input
+                && button == "North"
+            {
+                *button = "Select".into();
+            }
+        }
+        bindings.map.push(custom.clone());
+        let upgraded: File = toml::from_str(&toml::to_string(&File { bindings }).unwrap()).unwrap();
+        let mut expected = Bindings::default();
+        expected.map.push(custom);
+        assert_eq!(upgraded.bindings.map.len(), expected.map.len());
+        for entry in expected.map {
+            assert!(upgraded.bindings.map.contains(&entry));
+        }
+    }
+    #[test]
+    fn custom_keyboard_is_preserved_and_new_defaults_have_no_p2_keys() {
+        #[derive(Serialize, Deserialize)]
+        struct File {
+            bindings: Bindings,
+        }
+        let custom = Bindings {
+            map: vec![(HostInput::Key("KeyV".into()), Action::P1Button1)],
+        };
+        let loaded: File = toml::from_str(
+            &toml::to_string(&File {
+                bindings: custom.clone(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(loaded.bindings, custom);
+        for (input, action) in Bindings::default().map {
+            if matches!(input, HostInput::Key(_)) {
+                assert!(!matches!(
+                    action,
+                    Action::P2Up
+                        | Action::P2Down
+                        | Action::P2Left
+                        | Action::P2Right
+                        | Action::P2Button1
+                        | Action::P2Button2
+                        | Action::P2Button3
+                        | Action::P2Start
+                        | Action::Coin2
+                ));
+            }
+        }
     }
 
     #[test]
