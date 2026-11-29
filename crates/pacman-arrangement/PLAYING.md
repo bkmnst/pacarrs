@@ -108,8 +108,8 @@ The pause menu offers video, audio and arcade DIP options. Changes
 are saved immediately. DIP changes reboot the board. Guide or Back+Start also
 opens the menu.
 
-Free Play, Run-Ahead and corrected ghost names default to ON for windowed
-play. Skip Intro defaults to OFF. Existing settings keep explicit choices.
+Free Play and corrected ghost names default to ON for windowed play.
+Run-Ahead and Skip Intro default to OFF. Existing settings keep explicit choices.
 Headless and oracle runs always use original gameplay, with Run-Ahead disabled.
 
 PRACTICE opens stage selection directly: WORLD 0–5 or ROBOT GHOST. It starts

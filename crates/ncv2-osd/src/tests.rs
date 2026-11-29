@@ -424,7 +424,7 @@ fn frontend_without_crt_omits_only_that_video_control() {
         press(&mut menu, "ArrowRight"),
         vec![OsdAction::SettingChanged {
             setting: Setting::RunAhead,
-            value: 0
+            value: 1
         }]
     );
     assert_eq!(menu.settings.get(Setting::Crt), 0);

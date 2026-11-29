@@ -55,7 +55,7 @@ aspect_mode = "pixel_7_9" # native default; or "crt_3_4"
 scaling = "integer"    # or "smooth"
 rotation = 90          # 0, 90, 180, 270
 crt = false           # optional fixed GPU scanline/RGB-mask profile
-run_ahead = true      # windowed default; one-frame speculative presentation
+run_ahead = false     # optional one-frame speculative presentation
 fix_ghost_names = true
 skip_intro = false
 rumble = true
@@ -72,7 +72,9 @@ settings file enables it.
 
 The window requests HiDPI on all platforms. Viewport and overlay geometry use
 physical renderer output pixels in windowed and fullscreen modes.
-On macOS the frontend selects Metal explicitly. The ARM64 build workflow
+The SDL GPU renderer selects the platform backend (normally D3D12 on
+Windows, Metal on macOS and Vulkan on Linux), with a standard SDL renderer
+fallback if GPU initialization fails. The ARM64 build workflow
 uses macOS SDK 26 or newer so AppKit can use the current native window design.
 The opaque game texture disables alpha blending. Bezel and OSD textures
 retain alpha blending. The OSD uses uniform scaling and the selected filter.
@@ -213,8 +215,8 @@ code never waits for the control mutex. Multiple selections before the callback 
 code.
 
 The pause menu includes VIDEO, AUDIO, ARCADE DIPS, ENHANCEMENTS and
-PRACTICE. Free Play, Run-Ahead and `fix_ghost_names` default to ON in the live
-frontend. `skip_intro` defaults to OFF. Explicit preferences in existing
+PRACTICE. Free Play and `fix_ghost_names` default to ON in the live frontend.
+Run-Ahead and `skip_intro` default to OFF. Explicit preferences in existing
 settings files remain unchanged. Headless and oracle dispatchers never apply
 gameplay enhancements and headless rendering never uses Run-Ahead.
 PRACTICE selects a stage directly; there is no extra World Select switch.
@@ -242,3 +244,19 @@ is retained only for old desktop preferences; SDL uses the boolean `crt`.
 `glslangValidator` and validates it with `spirv-val`. Neither tool is needed
 for normal builds. Windows shader compilation is covered by a GPU-independent
 unit test. Linux can test the complete pass with an offscreen Vulkan device.
+
+The SDL host uses the same GPU presentation path with and without the CRT
+feature. It explicitly limits frames in flight to one (also the bundled SDL
+GPU renderer's existing default), then calls `SDL_WaitForGPUSwapchain` before
+polling input each iteration. This moves the wait for prior presenting GPU
+commands ahead of input sampling. It does not promise a wait for physical
+scanout; image acquisition and the compositor can still add latency.
+Non-VSync pacing sleeps before the next input poll. The board's input/video
+ordering and speed remain unchanged. Run-Ahead is optional and disabled for
+new settings; explicitly saved choices remain in force.
+
+With `NCV2_PERF=1`, `performance.csv` includes `output_wait_ms` separately
+from `present_ms`. These measure host waits, not button-to-photon latency.
+For a windowed GPU smoke test, set `NCV2_SDL_TEST_VIDEO` to a working SDL
+video driver and run `cargo test -p ncv2-sdl3 streaming_renderer -- --nocapture`.
+Without that variable the test uses SDL's dummy software driver.

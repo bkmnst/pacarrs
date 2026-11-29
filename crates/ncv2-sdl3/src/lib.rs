@@ -8,6 +8,7 @@ mod crt;
 mod diagnostics;
 mod presentation;
 mod timing;
+mod video;
 use anyhow::{Result, anyhow, ensure};
 use ncv2_audio::playback::{AudioBuffer, Playback};
 use ncv2_audio::realtime::RealtimeEngine;
@@ -170,7 +171,7 @@ impl Default for Settings {
             crt: false,
             fullscreen: false,
             vsync: !cfg!(target_os = "macos"),
-            run_ahead: true,
+            run_ahead: false,
             stick_mode: ncv2_input::StickMode::FourWay,
             stick_deadzone: 0.35,
         }
@@ -198,12 +199,8 @@ pub fn run(
         .high_pixel_density()
         .resizable()
         .build()?;
-    #[cfg(feature = "crt")]
-    let mut canvas = crt::canvas(window, video.current_video_driver() != "dummy")?;
-    #[cfg(all(not(feature = "crt"), target_os = "macos"))]
-    let mut canvas = sdl3::render::create_renderer(window, Some(c"metal"))?;
-    #[cfg(all(not(feature = "crt"), not(target_os = "macos")))]
-    let mut canvas = sdl3::render::create_renderer(window, None)?;
+    let mut canvas = video::canvas(window, video.current_video_driver() != "dummy")?;
+    let output = video::Output::new(&canvas)?;
     #[cfg(feature = "crt")]
     let crt = match crt::Crt::new(&canvas) {
         Ok(pass) => Some(pass),
@@ -386,6 +383,8 @@ pub fn run(
     let mut texture_ready = false;
     'running: loop {
         let start = std::time::Instant::now();
+        output.wait_before_input(&canvas)?;
+        let output_wait = start.elapsed();
         let mut menu_pulses = MenuInputs::default();
         for event in events.poll_iter() {
             match event {
@@ -863,6 +862,7 @@ pub fn run(
                 (w, h),
                 diagnostics::Sample {
                     steps,
+                    output_wait,
                     step: step_time,
                     upload: upload_time,
                     present: present_time,
@@ -923,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    fn streaming_renderer_runs_with_dummy_video() {
+    fn streaming_renderer_is_paced_without_speculation() {
         let _guard = SDL_TEST.lock().unwrap();
         struct Frames {
             steps: usize,
@@ -944,12 +944,18 @@ mod tests {
                 pixels.fill(0xff12_3456);
                 self.renders += 1;
             }
+            fn render_with_lookahead(&mut self, pixels: &mut [u32], run_ahead: bool) -> Result<()> {
+                ensure!(!run_ahead, "default presentation must not speculate");
+                self.render(pixels);
+                Ok(())
+            }
             fn drain_audio(&mut self) -> Vec<[i16; 2]> {
                 Vec::new()
             }
         }
         for vsync in [true, false] {
-            sdl3::hint::set("SDL_VIDEO_DRIVER", "dummy");
+            let driver = std::env::var("NCV2_SDL_TEST_VIDEO").unwrap_or_else(|_| "dummy".into());
+            sdl3::hint::set("SDL_VIDEO_DRIVER", &driver);
             let mut game = Frames {
                 steps: 0,
                 renders: 0,

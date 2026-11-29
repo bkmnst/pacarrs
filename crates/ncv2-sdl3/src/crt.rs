@@ -7,22 +7,6 @@ use sdl3::{
     sys::{gpu::*, render::*},
 };
 
-pub fn canvas(window: sdl3::video::Window, gpu_available: bool) -> Result<WindowCanvas> {
-    if gpu_available {
-        // SDL borrows the live window here. On success its wrapper takes ownership.
-        let renderer = unsafe { SDL_CreateGPURenderer(std::ptr::null_mut(), window.raw()) };
-        if !renderer.is_null() {
-            return Ok(unsafe { WindowCanvas::from_window_and_renderer(window, renderer) });
-        }
-        eprintln!("GPU renderer unavailable: {}", sdl3::get_error());
-    }
-    #[cfg(target_os = "macos")]
-    let driver = Some(c"metal");
-    #[cfg(not(target_os = "macos"))]
-    let driver = None;
-    Ok(sdl3::render::create_renderer(window, driver)?)
-}
-
 #[derive(Debug)]
 pub struct Crt {
     renderer: *mut SDL_Renderer,

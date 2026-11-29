@@ -10,6 +10,7 @@ use std::{
 #[derive(Default)]
 pub(crate) struct Sample {
     pub steps: u32,
+    pub output_wait: Duration,
     pub step: Duration,
     pub upload: Duration,
     pub present: Duration,
@@ -55,7 +56,7 @@ impl Diagnostics {
         )?;
         writeln!(
             file,
-            "elapsed_s,width,height,presents,game_steps,step_ms,render_upload_ms,present_ms,frame_ms,max_frame_ms,sample_s,vsync,frame_interval_ms,max_interval_ms,late_frames,audio_queue_ms,audio_underruns,audio_drops,audio_input_peak,audio_output_peak,audio_input_fullscale,audio_output_fullscale"
+            "elapsed_s,width,height,presents,game_steps,step_ms,render_upload_ms,present_ms,frame_ms,max_frame_ms,sample_s,vsync,frame_interval_ms,max_interval_ms,late_frames,audio_queue_ms,audio_underruns,audio_drops,audio_input_peak,audio_output_peak,audio_input_fullscale,audio_output_fullscale,output_wait_ms"
         )?;
         file.flush()?;
         let now = Instant::now();
@@ -110,6 +111,7 @@ impl Diagnostics {
         self.count += 1;
         self.size = size;
         self.sums.steps += sample.steps;
+        self.sums.output_wait += sample.output_wait;
         self.sums.step += sample.step;
         self.sums.upload += sample.upload;
         self.sums.present += sample.present;
@@ -132,7 +134,7 @@ impl Diagnostics {
         let a = self.sums.audio;
         writeln!(
             self.file,
-            "{:.3},{},{},{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.6},{},{:.4},{:.4},{},{:.3},{},{},{},{},{},{}",
+            "{:.3},{},{},{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.6},{},{:.4},{:.4},{},{:.3},{},{},{},{},{},{},{:.4}",
             now.saturating_duration_since(self.start).as_secs_f64(),
             self.size.0,
             self.size.1,
@@ -154,7 +156,8 @@ impl Diagnostics {
             a.input_peak,
             a.output_peak,
             a.input_full_scale_samples,
-            a.output_full_scale_samples
+            a.output_full_scale_samples,
+            ms(self.sums.output_wait)
         )?;
         self.file.flush()?;
         self.since = now;
@@ -188,6 +191,7 @@ mod tests {
             (672, 864),
             Sample {
                 steps: 1,
+                output_wait: Duration::from_millis(3),
                 ..Sample::default()
             },
         )
@@ -211,6 +215,9 @@ mod tests {
         let steps = header.iter().position(|&s| s == "game_steps").unwrap();
         let rows: Vec<Vec<_>> = lines.map(|s| s.split(',').collect()).collect();
         assert_eq!(rows.len(), 2);
+        let wait = header.iter().position(|&s| s == "output_wait_ms").unwrap();
+        assert_eq!(rows[0][wait], "3.0000");
+        assert_eq!(rows[1][wait], "0.0000");
         assert_eq!((rows[0][mode], rows[0][steps]), ("1", "1"));
         assert_eq!((rows[1][mode], rows[1][steps]), ("0", "2"));
     }

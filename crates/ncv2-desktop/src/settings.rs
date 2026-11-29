@@ -58,7 +58,7 @@ impl Default for Settings {
             window_scale: 3,
             audio: true,
             audio_pitch: ncv2_audio::AudioPitch::Arcade,
-            run_ahead: true,
+            run_ahead: false,
             bindings: Bindings::default(),
             fix_ghost_names: true,
             skip_intro: false,
@@ -124,12 +124,13 @@ mod tests {
     #[test]
     fn home_defaults_and_explicit_enhancements_round_trip() {
         let settings: Settings = toml::from_str("").unwrap();
-        assert!(settings.fix_ghost_names && settings.run_ahead);
+        assert!(settings.fix_ghost_names);
+        assert!(!settings.run_ahead);
         assert!(!settings.skip_intro);
         assert!(settings.rumble);
         let configured = Settings {
             fix_ghost_names: false,
-            run_ahead: false,
+            run_ahead: true,
             skip_intro: true,
             rumble: false,
             ..settings
@@ -215,7 +216,7 @@ mod tests {
         std::fs::write(&path, "fullscreen = true\n").unwrap();
         let (partial, _) = Settings::load(&path);
         assert!(partial.fullscreen && partial.integer_scaling);
-        assert!(partial.run_ahead);
+        assert!(!partial.run_ahead);
         std::fs::write(&path, "fullscreen = [").unwrap();
         assert_eq!(Settings::load(&path), (Settings::default(), false));
         std::fs::remove_file(&path).unwrap();

@@ -124,7 +124,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            values: [0, 0, 0, 0, 1, 1, 0, 100, 0, 0, 1, 0, 1],
+            values: [0, 0, 0, 0, 1, 0, 0, 100, 0, 0, 1, 0, 1],
         }
     }
 }

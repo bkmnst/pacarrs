@@ -10,8 +10,11 @@
   INTEGER/SMOOTH overlays, and an optional GPU CRT module.
 - Add optional corrected ghost names, intro skipping, controller rumble and
   direct PRACTICE stage selection with protected persistent high scores.
-  Windowed defaults enable free play, Run-Ahead and corrected names;
+  Windowed defaults enable free play and corrected names; Run-Ahead is optional
+  and defaults to off;
   headless/oracle gameplay remains original.
+- Wait for pending GPU presentation work before reading input, using a
+  one-frame GPU queue independently of the CRT feature.
 - Hold complete frames during reset, stage initialization and skipped
   instructions, including speculative presentation.
 - Reconstruct missing freeze-item, ghost-turn and frozen-eaten-ghost handlers

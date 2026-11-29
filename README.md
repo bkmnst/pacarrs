@@ -107,5 +107,6 @@ VIDEO defaults to native 7:9, with optional arcade 3:4 correction. INTEGER or
 SMOOTH filtering also applies to the pause menu. The optional `crt` feature
 provides a fixed GPU CRT effect; use `--no-default-features --features sdl3`
 for SDL without the effect. PRACTICE opens world/boss selection directly.
-Free Play, Run-Ahead and corrected names default to ON in windowed play;
+Free Play and corrected names default to ON in windowed play;
+Run-Ahead defaults to OFF and remains optional;
 headless/oracle runs retain original gameplay.
