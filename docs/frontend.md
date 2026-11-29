@@ -66,8 +66,8 @@ stick_mode = "4way"    # or "8way"
 stick_deadzone = 0.35
 ```
 
-Run-Ahead applies to both window frontends and costs an extra native frame
-step per presentation. Headless rendering always disables it, even when the
+Run-Ahead is in the ENHANCEMENTS submenu. It applies to both window
+frontends and costs an extra native frame step per presentation. Headless rendering always disables it, even when the
 settings file enables it.
 
 The window requests HiDPI on all platforms. Viewport and overlay geometry use

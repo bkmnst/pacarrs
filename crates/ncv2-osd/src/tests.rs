@@ -59,12 +59,12 @@ fn navigation_edges_repeat_back_and_opening_key() {
 #[test]
 fn every_video_audio_setting() {
     let mut menu = OsdMenu::default();
-    for (index, setting) in Setting::ALL.iter().take(6).copied().enumerate() {
+    for (index, setting) in Setting::ALL.iter().take(5).copied().enumerate() {
         page(&mut menu, 2, MenuPage::Video);
         for _ in 0..index {
             press(&mut menu, "ArrowDown");
         }
-        // Defaults: VSync/side panels ON, other video settings zero.
+        // Default VSync is ON; other video settings are zero.
         let old = menu.settings.get(setting);
         let actions = press(&mut menu, "ArrowRight");
         let expected = if old == 1 { 0 } else { 1 };
@@ -423,9 +423,43 @@ fn frontend_without_crt_omits_only_that_video_control() {
     assert_eq!(
         press(&mut menu, "ArrowRight"),
         vec![OsdAction::SettingChanged {
-            setting: Setting::RunAhead,
+            setting: Setting::Aspect,
             value: 1
         }]
     );
     assert_eq!(menu.settings.get(Setting::Crt), 0);
+}
+
+#[test]
+fn run_ahead_is_optional_in_enhancements() {
+    let mut menu = OsdMenu::default();
+    page(&mut menu, 2, MenuPage::Video);
+    for _ in 0..5 {
+        press(&mut menu, "ArrowDown");
+    }
+    assert_eq!(menu.selected(), 0, "VIDEO has no Run-Ahead row");
+    page(&mut menu, 5, MenuPage::Enhancements);
+    for _ in 0..3 {
+        press(&mut menu, "ArrowDown");
+    }
+    assert_eq!(menu.settings.get(Setting::RunAhead), 0);
+    for value in [1, 0] {
+        assert_eq!(
+            press(&mut menu, "Enter"),
+            vec![OsdAction::SettingChanged {
+                setting: Setting::RunAhead,
+                value
+            }]
+        );
+        assert_eq!(menu.settings.get(Setting::RunAhead), value);
+    }
+    press(&mut menu, "ArrowDown");
+    assert_eq!(menu.selected(), 0);
+    assert_eq!(
+        press(&mut menu, "Enter"),
+        vec![OsdAction::SettingChanged {
+            setting: Setting::FixGhostNames,
+            value: 0
+        }]
+    );
 }

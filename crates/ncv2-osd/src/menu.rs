@@ -184,6 +184,13 @@ impl Repeat {
     }
 }
 
+const ENHANCEMENT_SETTINGS: [Setting; 4] = [
+    Setting::FixGhostNames,
+    Setting::SkipIntro,
+    Setting::Rumble,
+    Setting::RunAhead,
+];
+
 /// Stateful pause menu. Opening/submenu transitions retain held-edge state,
 /// so a held confirm cannot enter a page and activate its first item.
 #[derive(Debug, Clone)]
@@ -206,7 +213,7 @@ impl OsdMenu {
     pub fn new(settings: Settings) -> Self {
         Self {
             settings,
-            video_settings: Setting::ALL[..6].to_vec(),
+            video_settings: Setting::ALL[..5].to_vec(),
             page: MenuPage::Main,
             selected: 0,
             repeats: std::array::from_fn(|_| Repeat::default()),
@@ -217,7 +224,7 @@ impl OsdMenu {
     }
     /// Frontends without the optional effect omit its control entirely.
     pub fn set_crt_available(&mut self, available: bool) {
-        self.video_settings = Setting::ALL[..6]
+        self.video_settings = Setting::ALL[..5]
             .iter()
             .copied()
             .filter(|s| available || *s != Setting::Crt)
@@ -271,7 +278,7 @@ impl OsdMenu {
             MenuPage::Video => self.video_settings.len(),
             MenuPage::Audio => 3,
             MenuPage::ArcadeDips => self.dips.0.len().max(1),
-            MenuPage::Enhancements => 3,
+            MenuPage::Enhancements => ENHANCEMENT_SETTINGS.len(),
             MenuPage::Practice => 7,
         }
     }
@@ -368,7 +375,7 @@ impl OsdMenu {
             }
         } else {
             let setting = match self.page {
-                MenuPage::Enhancements => Setting::ALL[10 + self.selected],
+                MenuPage::Enhancements => ENHANCEMENT_SETTINGS[self.selected],
                 MenuPage::Audio => Setting::ALL[7 + self.selected],
                 _ => self.video_settings[self.selected],
             };
@@ -455,7 +462,7 @@ impl OsdMenu {
                     |o| format!("{}: {}", o.name, o.choices[usize::from(self.dip_values[i])]),
                 ),
                 MenuPage::Enhancements => {
-                    let setting = Setting::ALL[10 + i];
+                    let setting = ENHANCEMENT_SETTINGS[i];
                     format!(
                         "{}: {}",
                         setting.name(),
