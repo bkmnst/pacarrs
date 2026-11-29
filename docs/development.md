@@ -147,3 +147,8 @@ cargo test --release -p pacman-arrangement --test practice_replays -- --nocaptur
 The test reads the input EEPROM without saving changes. It does not reconstruct
 the historical timing of pause-menu actions; recordings still contain cabinet
 inputs only. Never commit the private recording or EEPROM.
+
+Boss practice is checked against original handlers and against the palette
+selected by progression from round 22. For a local screenshot (PPM format),
+set `NCV2_BOSS_SCREEN` when running `cargo test --release -p pacman-arrangement
+--test practice_boss boss_practice_palette`. This needs local ROMs.

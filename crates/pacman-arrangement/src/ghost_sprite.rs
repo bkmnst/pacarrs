@@ -97,6 +97,8 @@ const STREAM: u32 = 120;
 const WAIT: u32 = 122;
 /// Task field +124; saved handler (inferred).
 const SAVED_HANDLER: u32 = 124;
+/// Task field +124 on a mirror: source ghost task pointer.
+const MIRROR_SOURCE: u32 = 124;
 /// Shared RAM at 0x4008c3; meaning unassigned.
 const UNKNOWN_4008C3: u32 = 0x4008c3;
 /// Shared RAM at 0x400cb2; meaning unassigned.
@@ -686,9 +688,16 @@ fn collide(m: &mut Machine, p: &Program, t: u32, player: u32) {
     r.set_l(player + CONTINUATION, r.l(player + HANDLER));
     r.set_l(player + HANDLER, 0x93a26);
     r.set_w(t + PRIORITY, r.w(player + PRIORITY).wrapping_sub(1));
-    r.set_l(t + HANDLER, 0x8c114);
-    r.set_w(t + WAIT, 40);
-    reset_distance(r, t);
+    // 0x8c0c4..0x8c10e: a mirror pauses its source, retaining its own
+    // handler and copied animation state. +124 is its source task pointer.
+    let paused = if r.w(t + GHOST_KIND) == 48 {
+        r.l(t + MIRROR_SOURCE)
+    } else {
+        t
+    };
+    r.set_l(paused + HANDLER, 0x8c114);
+    r.set_w(paused + WAIT, 40);
+    reset_distance(r, paused);
 }
 /// Routine 0x891e8: reset cached path distances.
 fn reset_distance(r: &mut ncv2_core::Ram, t: u32) {

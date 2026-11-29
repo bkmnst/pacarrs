@@ -17,6 +17,8 @@
   one-frame GPU queue independently of the CRT feature.
 - Hold complete frames during reset, stage initialization and skipped
   instructions, including speculative presentation.
+- Correct mirror-ghost collision ownership and boss-practice palette startup.
+- Fix CRT HLSL compilation with the Windows shader compiler.
 - Reconstruct missing freeze-item, ghost-turn and frozen-eaten-ghost handlers
   and their continuations found in player crash reports.
 - Package first-launch ROM setup, portable settings and automatic crash

@@ -201,6 +201,15 @@ only the low byte of D1, and `0x94fc6` also preserves the upper bytes.
 
 ## Quirks
 
+- Mirror contact (`0x8c0c4..0x8c10e`) pauses and clears movement caches on
+  the source ghost at task +124. The mirror keeps its own `0x8e314` handler;
+  assigning the ordinary collision handler to kind 48 reaches invalid sprite
+  family data on a subsequent frame.
+- The original boss constructor (`0x88384` -> `0xb6d74`) bypasses the ordinary
+  ghost countdown and assumes a palette-group table from the preceding maze.
+  A direct practice boot must wait for round screen setup before allowing it
+  to run. This host-only delay selects the same boss palette as round 22 -> 23.
+
 - Freeze-eaten ghost `0x8c63c` saves its current code into the high sprite
   byte, then continues at `0x8c64a`. The animation wraps the low nibble to
   frame 4, never 0; the frozen interval uses the bob-table offset without

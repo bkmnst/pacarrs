@@ -416,6 +416,7 @@ impl Session {
         self.enhancements.stage = None;
         self.enhancements.hide_intro = false;
         self.enhancements.round_ready = false;
+        self.enhancements.defer_boss = false;
         self.presentation = Default::default();
         if !self.practice {
             self.committed_eeprom = *self.core.eeprom();

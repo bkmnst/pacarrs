@@ -8208,3 +8208,99 @@ fn frozen_eyes_continuations_match_original() {
         .unwrap();
     }
 }
+
+#[test]
+fn mirror_contact_pauses_owner_matches_original() {
+    use ncv2_core::system::tasks;
+    let Some(roms) = roms() else { return };
+    let p = Program::new(&roms).unwrap();
+    let mut rng = Rng(0x8c0ee);
+    let mut oracle = OracleTasks::new(&roms);
+    let mut board = ncv2_oracle::Board::new(&roms.maincpu);
+    board.trace_pcs = true;
+    let mut covered = std::collections::BTreeSet::new();
+    for hits in [1, 2] {
+        let mut m = random_machine(&mut rng, 0);
+        tasks::init(&mut m.ram);
+        tasks::spawn(&mut m.ram, tasks::BLOCKS, 2).unwrap();
+        let parent = tasks::spawn(&mut m.ram, tasks::BLOCKS, 2).unwrap();
+        let player = tasks::spawn(&mut m.ram, parent, 3).unwrap();
+        let owner = tasks::spawn(&mut m.ram, parent, 3).unwrap();
+        let mirror = tasks::spawn(&mut m.ram, parent, 3).unwrap();
+        for a in 0x4074d2..0x407992 {
+            m.ram.set_b(a, 0);
+        }
+        for a in [0x406e78, 0x406e7c, 0x406e80, 0x406e84] {
+            m.ram.set_l(a, 0);
+        }
+        for a in [0x406ee2, 0x406eec, 0x406f94, 0x408052] {
+            m.ram.set_w(a, 0);
+        }
+        m.ram.set_l(0x406e78, player);
+        m.ram.set_w(0x407a48, 1);
+        m.ram.set_w(owner + 20, 40);
+        m.ram.set_l(owner + 28, 0x898cc);
+        for (f, v) in [
+            (32, 100),
+            (36, (-100i16) as u16),
+            (40, 8),
+            (42, 8),
+            (44, 1),
+            (46, 96),
+            (56, 0),
+            (64, 0),
+        ] {
+            m.ram.set_w(owner + f, v);
+        }
+        m.ram.set_b(owner + 54, 0);
+        m.ram.set_l(mirror + 28, 0x8e314);
+        m.ram.set_w(mirror + 20, 48);
+        m.ram.set_l(mirror + 124, owner);
+        for (f, v) in [(32, 148), (36, (-100i16) as u16), (42, 8), (56, 0), (96, 0)] {
+            m.ram.set_w(player + f, v);
+        }
+        m.ram.set_l(player + 28, 0x90b4e);
+        m.ram.set_b(player + 55, hits);
+        m.ram.set_b(player + 89, 0);
+        m.residue.d = std::array::from_fn(|_| rng.bits() as u32);
+        oracle.registers.d = m.residue.d;
+        let registers = oracle.handler_registers(&m, 0x8e314, mirror);
+        board.ram.copy_from_slice(m.ram.image());
+        board.vdp = m.vdp.clone();
+        board.eeprom.copy_from_slice(&m.eeprom[..]);
+        let outcome = board.call(0x8e314, registers).unwrap();
+        assert!(outcome.faults.is_empty(), "{:?}", outcome.faults);
+        covered.extend(board.visited.drain(..));
+        let mut expected = m.clone();
+        oracle.run_handler(&mut expected, 0x8e314, mirror);
+        pacman_arrangement::ghost_state::mirror_sprite(&mut m, &p, mirror);
+        let diffs = machine_differences(&m, &expected, 16);
+        assert!(diffs.is_empty(), "hits={hits}: {diffs:?}");
+        assert_eq!(m.ram.l(mirror + 28), 0x8e314);
+        if hits == 1 {
+            assert_eq!(m.ram.l(owner + 28), 0x8c114);
+            let continuation = compare_round(&roms, &m, 0x8c114, owner, |m| {
+                pacman_arrangement::ghost_state::collision_pause(m, &p, owner);
+            });
+            assert!(
+                continuation.is_empty(),
+                "owner continuation: {continuation:?}"
+            );
+        }
+    }
+    for pc in [
+        0x8c0ee, 0x8c0f2, 0x8c0fa, 0x8c100, 0x8c104, 0x8c10a, 0x8c10e,
+    ] {
+        assert!(covered.contains(&pc), "missing {pc:x}");
+    }
+    if let Some(path) = std::env::var_os("NCV2_CLONE_COVERAGE") {
+        std::fs::write(
+            path,
+            covered
+                .iter()
+                .map(|a| format!("{a:x}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+    }
+}

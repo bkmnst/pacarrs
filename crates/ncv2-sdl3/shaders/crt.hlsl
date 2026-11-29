@@ -6,9 +6,12 @@ struct Input {float4 color:COLOR0; float2 uv:TEXCOORD0; float4 pos:SV_POSITION;}
 float4 main(Input input):SV_Target {
     float beam=lerp(input.uv.x,input.uv.y,crt.y)*crt.x;
     float scan=1.0-crt.z*(0.5-0.5*cos(6.28318530718*beam));
-    int stripe=(int)floor(input.pos.x)%3;
-    float3 mask=float3(1.0-crt.w,1.0-crt.w,1.0-crt.w);
-    mask[stripe]=1.0;
+    uint stripe=(uint)floor(input.pos.x)%3u;
+    // FXC cannot assign through a dynamically indexed vector component.
+    float dim=1.0-crt.w;
+    float3 mask=float3(stripe==0u ? 1.0 : dim,
+                      stripe==1u ? 1.0 : dim,
+                      stripe==2u ? 1.0 : dim);
     float4 pixel=frame_texture.Sample(frame_sampler,input.uv)*input.color;
     return float4(saturate(pixel.rgb*scan*mask*1.07),pixel.a);
 }

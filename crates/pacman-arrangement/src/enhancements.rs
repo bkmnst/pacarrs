@@ -12,6 +12,8 @@ pub struct Enhancements {
     /// Presentation events; never stored in emulated RAM.
     pub hide_intro: bool,
     pub round_ready: bool,
+    /// Practice boss creation waits for its own round palettes, not the title palette.
+    pub defer_boss: bool,
 }
 
 #[allow(missing_debug_implementations)] // The wrapped host dispatcher is opaque.
@@ -38,6 +40,15 @@ impl Tasks for EnhancedTasks<'_> {
             && let Some(stage) = self.options.stage.take()
         {
             m.ram.set_w(0x406ee4, stage.wrapping_sub(1));
+            self.options.defer_boss = stage == 23;
+        }
+        // Original boss setup bypasses the ordinary ghost countdown. A direct
+        // practice boot has no preceding round's palette-group pointer yet.
+        if handler == 0x88384 && self.options.defer_boss {
+            if !self.options.round_ready {
+                return;
+            }
+            self.options.defer_boss = false;
         }
         let before = std::array::from_fn::<_, 16, _>(|i| {
             m.ram.w(ncv2_core::system::global(864) + 2 * i as u32)
