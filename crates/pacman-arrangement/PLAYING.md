@@ -69,15 +69,16 @@ play with credits.
 ## Reporting problems
 
 Start with `--record play.inputs` to record your controls. The starting
-EEPROM is saved as `play.inputs.eeprom`. Together with the console output,
-those two files reproduce the session exactly.
+EEPROM is saved as `play.inputs.eeprom`. Pause-menu actions are not recorded;
+include any use of PRACTICE, Restart, Run-Ahead or enhancements in your report.
+A headless replay uses original gameplay, so enhanced sessions may diverge.
 
 ## Setup and diagnostics
 
 Build the SDL3 release with:
 
 ```sh
-cargo build --release -p pacman-arrangement --no-default-features --features sdl3
+cargo build --release -p pacman-arrangement --bin pacman-arrangement
 ```
 
 Launch `target/release/pacman-arrangement` (Windows: `.exe`). On first launch,
@@ -107,9 +108,19 @@ The pause menu offers video, audio, jukebox and arcade DIP options. Changes
 are saved immediately. DIP changes reboot the board. Guide or Back+Start also
 opens the menu.
 
-`fix_ghost_names`, `skip_intro` and `world_select` default to false. Enable
-WORLD SELECT under ENHANCEMENTS before choosing STAGE SELECT. Stage selection
-starts a clean practice game and protects the saved EEPROM for the remainder
-of the session. Restart the application to return to a ranked session.
+Free Play, Run-Ahead and corrected ghost names default to ON for windowed
+play. Skip Intro defaults to OFF. Existing settings keep explicit choices.
+Headless and oracle runs always use original gameplay, with Run-Ahead disabled.
+
+PRACTICE opens stage selection directly: WORLD 0–5 or ROBOT GHOST. It starts
+a clean game and protects the saved EEPROM for the remainder of the session.
+Restart the application to return to a ranked session. Startup and skipped
+instruction frames stay hidden until the next complete screen is ready.
+
+VIDEO defaults to native PIXEL 7:9; ARCADE 3:4 correction remains optional.
+INTEGER and SMOOTH apply to both the game and the proportional pause overlay.
+CRT is a fixed, subtle GPU scanline/RGB-mask effect, with no curvature. The
+menu and notifications are drawn after it. CRT is shown only on a supporting
+renderer; it defaults to OFF. New notifications replace the previous one.
+
 Rumble defaults to true and is ignored by controllers without support.
-Headless and oracle runs always use the original gameplay.

@@ -1,6 +1,7 @@
 //! Front end shared by the shipped binary and the development example.
 
 use pacman_arrangement::core_api::input;
+mod presentation;
 mod storage;
 mod wav;
 
@@ -134,6 +135,7 @@ pub struct Session {
     enhancements: pacman_arrangement::enhancements::Enhancements,
     live_enhancements: bool,
     practice: bool,
+    presentation: presentation::Presentation,
     committed_eeprom: Eeprom,
     recording: Option<fs::File>,
     crash_inputs: Vec<Controls>,
@@ -179,10 +181,10 @@ impl Session {
                     let s = &self.session.settings;
                     let mut values = ncv2_osd::Settings::default();
                     for (setting, value) in [
-                        (Aspect, u16::from(s.aspect_mode == "pixel_7_9")),
+                        (Aspect, u16::from(s.aspect_mode == "crt_3_4")),
                         (Scaling, u16::from(s.scaling == "smooth")),
                         (Rotation, s.rotation / 90),
-                        (Scanlines, (s.scanlines * 100.0) as u16),
+                        (Crt, u16::from(s.crt)),
                         (VSync, u16::from(s.vsync)),
                         (RunAhead, u16::from(s.run_ahead)),
                         (Volume, s.volume),
@@ -194,7 +196,6 @@ impl Session {
                         (FixGhostNames, u16::from(s.fix_ghost_names)),
                         (SkipIntro, u16::from(s.skip_intro)),
                         (Rumble, u16::from(s.rumble)),
-                        (WorldSelect, u16::from(s.world_select)),
                     ] {
                         values.set(setting, value);
                     }
@@ -209,9 +210,7 @@ impl Session {
                     use ncv2_osd::{OsdAction, Setting};
                     match *action {
                         OsdAction::Restart => self.session.restart(self.roms)?,
-                        OsdAction::SelectStage(stage)
-                            if self.realtime && self.session.settings.world_select =>
-                        {
+                        OsdAction::SelectStage(stage) if self.realtime => {
                             ensure!(
                                 matches!(stage, 1 | 3 | 7 | 11 | 15 | 19 | 23),
                                 "invalid practice stage"
@@ -219,25 +218,32 @@ impl Session {
                             self.session.practice = true;
                             self.session.restart(self.roms)?;
                             self.session.enhancements.stage = Some(stage);
+                            self.session.presentation.wait_for_round();
                         }
                         OsdAction::EepromChanged(change) => {
                             change
                                 .apply(self.session.core.machine_mut().eeprom.as_mut())
                                 .map_err(|e| anyhow!("invalid DIP: {e:?}"))?;
                             self.session.restart(self.roms)?;
+                            if change.offset == 0x2a {
+                                self.session.settings.free_play = change.value != 0;
+                                if let Some(path) = &self.session.writable_settings {
+                                    self.session.settings.save(path)?;
+                                }
+                            }
                         }
                         OsdAction::SettingChanged { setting, value } => {
                             let s = &mut self.session.settings;
                             match setting {
                                 Setting::Aspect => {
                                     s.aspect_mode =
-                                        if value == 0 { "crt_3_4" } else { "pixel_7_9" }.into()
+                                        if value == 0 { "pixel_7_9" } else { "crt_3_4" }.into()
                                 }
                                 Setting::Scaling => {
                                     s.scaling = if value == 0 { "integer" } else { "smooth" }.into()
                                 }
                                 Setting::Rotation => s.rotation = value * 90,
-                                Setting::Scanlines => s.scanlines = f32::from(value) / 100.0,
+                                Setting::Crt => s.crt = value != 0,
                                 Setting::VSync => s.vsync = value != 0,
                                 Setting::RunAhead => s.run_ahead = value != 0,
                                 Setting::Volume => s.volume = value,
@@ -252,7 +258,6 @@ impl Session {
                                 Setting::FixGhostNames => s.fix_ghost_names = value != 0,
                                 Setting::SkipIntro => s.skip_intro = value != 0,
                                 Setting::Rumble => s.rumble = value != 0,
-                                Setting::WorldSelect => s.world_select = value != 0,
                                 _ => {}
                             }
                             if let Some(path) = &self.session.writable_settings {
@@ -262,6 +267,9 @@ impl Session {
                         _ => {}
                     }
                     Ok(())
+                }
+                fn presentation_ready(&self) -> bool {
+                    self.session.presentation.ready()
                 }
                 fn rumble(&mut self) -> bool {
                     std::mem::take(&mut self.session.enhancements.haptic)
@@ -330,7 +338,7 @@ impl Session {
                 rotation: self.settings.rotation,
                 square_pixels: self.settings.aspect_mode == "pixel_7_9",
                 smooth: self.settings.scaling == "smooth",
-                scanlines: self.settings.scanlines,
+                crt: self.settings.crt,
                 fullscreen: self.settings.fullscreen,
                 vsync: self.settings.vsync,
                 run_ahead: self.settings.run_ahead,
@@ -385,7 +393,11 @@ impl Session {
                     #[cfg(not(feature = "audio"))]
                     drop(pcm);
                     Ok((
-                        Some(self.render(roms)?),
+                        if self.presentation.ready() {
+                            Some(self.render(roms)?)
+                        } else {
+                            None
+                        },
                         std::time::Duration::from_secs_f64(
                             frame::pixel_clocks(self.core.machine()) as f64 / 6_144_000.0,
                         ),
@@ -403,6 +415,9 @@ impl Session {
             .machine_mut()
             .set_audio_pitch(self.settings.audio_pitch);
         self.enhancements.stage = None;
+        self.enhancements.hide_intro = false;
+        self.enhancements.round_ready = false;
+        self.presentation = Default::default();
         if !self.practice {
             self.committed_eeprom = *self.core.eeprom();
         }
@@ -428,6 +443,7 @@ impl Session {
         FRAME.store(self.frames + 1, std::sync::atomic::Ordering::Relaxed);
         let step = panic::catch_unwind(AssertUnwindSafe(|| {
             if self.live_enhancements {
+                self.enhancements.hide_intro = false;
                 self.enhancements.fix_ghost_names = self.settings.fix_ghost_names;
                 self.enhancements.skip_intro =
                     self.settings.skip_intro || self.enhancements.stage.is_some();
@@ -463,6 +479,12 @@ impl Session {
         if let Some(halt) = self.core.machine().halt {
             bail!("frame {}: CPU halted: {halt:?}", self.frames + 1);
         }
+        self.presentation.update(
+            self.core.machine(),
+            self.live_enhancements && self.settings.skip_intro,
+            self.enhancements.hide_intro,
+            self.enhancements.round_ready,
+        );
         self.frames += 1;
         if !self.practice {
             self.committed_eeprom = *self.core.machine_mut().eeprom;
@@ -822,6 +844,7 @@ fn run(title: &'static str, play: impl FnOnce(&mut Session, &RomSet) -> Result<(
         enhancements: Default::default(),
         live_enhancements: false,
         practice: false,
+        presentation: Default::default(),
     };
     let result = panic::catch_unwind(AssertUnwindSafe(|| play(&mut session, &roms)))
         .unwrap_or_else(|payload| {
@@ -968,6 +991,7 @@ mod enhancement_tests {
             enhancements: Default::default(),
             live_enhancements: true,
             practice: false,
+            presentation: Default::default(),
             committed_eeprom: image,
             boot_eeprom: image,
             recording: None,
@@ -1001,6 +1025,15 @@ mod enhancement_tests {
                 &value.to_be_bytes()
             );
             assert_eq!(&s.committed_eeprom, s.core.eeprom());
+            if option.offset == 0x2a {
+                assert_eq!(
+                    s.core
+                        .machine()
+                        .ram
+                        .w(ncv2_core::system::credits::vars::FREE_PLAY),
+                    value
+                );
+            }
         }
     }
 
@@ -1015,11 +1048,26 @@ mod enhancement_tests {
             s.practice = true;
             s.restart(&roms).unwrap();
             s.enhancements.stage = Some(stage);
+            s.presentation.wait_for_round();
             let mut tasks =
                 ncv2_core::system::Complete(pacman_arrangement::Game::new(&roms).unwrap());
             let mut reached = false;
+            let mut saw_ready_event = false;
             for _ in 0..1400 {
                 s.step(&mut tasks, Controls::default(), &roms).unwrap();
+                if s.enhancements.round_ready && !saw_ready_event {
+                    assert!(
+                        !s.presentation.ready(),
+                        "must wait for the first upload after setup"
+                    );
+                    saw_ready_event = true;
+                }
+                if s.presentation.ready() {
+                    assert!(
+                        s.enhancements.round_ready,
+                        "practice exposed boot/tutorial before map setup"
+                    );
+                }
                 if s.enhancements.stage.is_none() && s.core.machine().ram.w(0x406ee4) == stage {
                     reached = true;
                     // Exercise map, palette, object and music setup after the handoff.
@@ -1029,6 +1077,10 @@ mod enhancement_tests {
                     break;
                 }
             }
+            assert!(
+                s.presentation.ready(),
+                "stage {stage} did not reveal its ready frame"
+            );
             assert!(
                 reached,
                 "stage {stage} never reached, round {}",
@@ -1048,15 +1100,58 @@ mod enhancement_tests {
         }
     }
     #[test]
+    fn skip_intro_and_restart_hide_initialization_and_speculative_tutorial() {
+        let Some(roms) = ncv2_testkit::roms() else {
+            return;
+        };
+        let mut s = session(&roms);
+        s.settings.skip_intro = true;
+        let mut tasks = ncv2_core::system::Complete(pacman_arrangement::Game::new(&roms).unwrap());
+        let mut hidden = 0;
+        let mut visible = 0;
+        let mut pixels = vec![0; 288 * 224];
+        let mut base = pixels.clone();
+        for frame in 0..500 {
+            let mut controls = Controls::default();
+            if frame == 150 {
+                controls.held[0] = 128;
+            }
+            s.step(&mut tasks, controls, &roms).unwrap();
+            if s.enhancements.hide_intro {
+                hidden += 1;
+                assert!(!s.presentation.ready(), "tutorial was exposed");
+                s.core
+                    .render_native_with_policy(
+                        &roms,
+                        ncv2_graphics::PixelFormat::Argb8888,
+                        &mut pixels,
+                        true,
+                        Some(&s.enhancements),
+                    )
+                    .unwrap();
+                s.core
+                    .render_native(&roms, ncv2_graphics::PixelFormat::Argb8888, &mut base);
+                assert_eq!(pixels, base, "look-ahead exposed the tutorial");
+            }
+            visible += usize::from(s.presentation.ready());
+        }
+        assert!(hidden > 0 && visible > 0 && s.enhancements.round_ready);
+        s.restart(&roms).unwrap();
+        assert!(!s.presentation.ready());
+        assert!(!s.enhancements.round_ready);
+    }
+
+    #[test]
     fn headless_and_oracle_dispatch_ignore_enhancements() {
         let Some(roms) = ncv2_testkit::roms() else {
             return;
         };
         let mut original = session(&roms);
         let mut opted = session(&roms);
+        original.settings.fix_ghost_names = false;
+        original.settings.run_ahead = false;
         opted.settings.fix_ghost_names = true;
         opted.settings.skip_intro = true;
-        opted.settings.world_select = true;
         original.live_enhancements = false;
         opted.live_enhancements = false;
         original.options.frames = Some(500);

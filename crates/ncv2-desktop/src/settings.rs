@@ -17,6 +17,8 @@ pub struct Settings {
     pub scaling: String,
     pub rotation: u16,
     pub scanlines: f32,
+    /// Optional frontend CRT postprocessing.
+    pub crt: bool,
     pub bezel_path: Option<PathBuf>,
     pub stick_mode: ncv2_input::StickMode,
     pub stick_deadzone: f32,
@@ -31,7 +33,6 @@ pub struct Settings {
     pub bindings: Bindings,
     pub fix_ghost_names: bool,
     pub skip_intro: bool,
-    pub world_select: bool,
     pub rumble: bool,
     pub volume: u16,
     pub muted: bool,
@@ -45,10 +46,11 @@ impl Default for Settings {
             rom_path: None,
             fullscreen: false,
             vsync: !cfg!(target_os = "macos"),
-            aspect_mode: "crt_3_4".into(),
+            aspect_mode: "pixel_7_9".into(),
             scaling: "integer".into(),
             rotation: 90,
             scanlines: 0.0,
+            crt: false,
             bezel_path: None,
             stick_mode: ncv2_input::StickMode::FourWay,
             stick_deadzone: 0.35,
@@ -56,11 +58,10 @@ impl Default for Settings {
             window_scale: 3,
             audio: true,
             audio_pitch: ncv2_audio::AudioPitch::Arcade,
-            run_ahead: false,
+            run_ahead: true,
             bindings: Bindings::default(),
-            fix_ghost_names: false,
+            fix_ghost_names: true,
             skip_intro: false,
-            world_select: false,
             rumble: true,
             volume: 100,
             muted: false,
@@ -121,14 +122,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn enhancements_are_opt_in_in_old_settings() {
+    fn home_defaults_and_explicit_enhancements_round_trip() {
         let settings: Settings = toml::from_str("").unwrap();
-        assert!(!settings.fix_ghost_names && !settings.skip_intro && !settings.world_select);
+        assert!(settings.fix_ghost_names && settings.run_ahead);
+        assert!(!settings.skip_intro);
         assert!(settings.rumble);
         let configured = Settings {
-            fix_ghost_names: true,
+            fix_ghost_names: false,
+            run_ahead: false,
             skip_intro: true,
-            world_select: true,
             rumble: false,
             ..settings
         };
@@ -213,7 +215,7 @@ mod tests {
         std::fs::write(&path, "fullscreen = true\n").unwrap();
         let (partial, _) = Settings::load(&path);
         assert!(partial.fullscreen && partial.integer_scaling);
-        assert!(!partial.run_ahead);
+        assert!(partial.run_ahead);
         std::fs::write(&path, "fullscreen = [").unwrap();
         assert_eq!(Settings::load(&path), (Settings::default(), false));
         std::fs::remove_file(&path).unwrap();

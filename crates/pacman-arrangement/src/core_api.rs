@@ -134,10 +134,11 @@ impl PacmanArrangementCore {
         };
         let mut game = Complete(self.game.0.clone());
         let mut mailbox = self.mailbox.clone();
+        let mut hidden = false;
         let result = if let Some(options) = options {
             let mut options = options.clone();
             let program = crate::program::Program::new(roms)?;
-            frame::run(
+            let result = frame::run(
                 &mut machine,
                 &mut crate::enhancements::EnhancedTasks {
                     tasks: &mut game,
@@ -145,11 +146,26 @@ impl PacmanArrangementCore {
                     program: &program,
                 },
                 &mut mailbox,
-            )
+            );
+            hidden = options.skip_intro
+                && (options.hide_intro
+                    || (0..ncv2_core::system::tasks::BLOCK_COUNT).any(|i| {
+                        let t = ncv2_core::system::tasks::BLOCKS
+                            + i * ncv2_core::system::tasks::BLOCK_SIZE;
+                        machine.ram.w(t + 2) != 0
+                            && matches!(machine.ram.l(t + 28), 0x3e396 | 0x3e960)
+                    }));
+            result
         } else {
             frame::run(&mut machine, &mut game, &mut mailbox)
         };
         result.map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        if hidden {
+            // Keep the last committed picture at a skipped-scene boundary.
+            // The speculative board and its sound remain isolated.
+            self.render_native(roms, format, dst);
+            return Ok(());
+        }
         crate::boot::resume_attract(&mut machine, roms)?;
         let state = machine.vdp.display_state(machine.gfx_bank);
         render_native_into(&state, &roms.graphics, &mut self.scratch, format, dst);

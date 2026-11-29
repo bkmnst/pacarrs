@@ -147,8 +147,8 @@ const UNKNOWN_406F76: u32 = 0x406f76;
 const UNKNOWN_406F90: u32 = 0x406f90;
 /// Shared RAM at 0x406f92; meaning unassigned.
 const UNKNOWN_406F92: u32 = 0x406f92;
-/// Shared RAM at 0x406f94; meaning unassigned.
-const UNKNOWN_406F94: u32 = 0x406f94;
+/// Freeze-item countdown at 0x406f94.
+const FREEZE_TIMER: u32 = 0x406f94;
 /// Shared RAM at 0x406fde; meaning unassigned.
 const UNKNOWN_406FDE: u32 = 0x406fde;
 /// Shared RAM at 0x406fe0; meaning unassigned.
@@ -401,7 +401,7 @@ pub(crate) fn interactions(m: &mut Machine, p: &Program, t: u32) {
     if m.ram.w(t + GHOST_KIND) == 16 {
         m.ram.set_b(t + STATE, m.ram.b(UNKNOWN_406F4A));
     }
-    if m.ram.w(UNKNOWN_406F94) as i16 > 0 {
+    if m.ram.w(FREEZE_TIMER) as i16 > 0 {
         special(m, p, t);
     }
     if m.ram.b(t + EXTRA_SELECTOR) != 0 {
@@ -628,7 +628,7 @@ fn collide(m: &mut Machine, p: &Program, t: u32, player: u32) {
     }
     if r.b(t + STATE) == 1
         || (r.w(t + GHOST_KIND) == 16 && r.b(t + STATE) != 2)
-        || r.w(UNKNOWN_406F94) != 0
+        || r.w(FREEZE_TIMER) != 0
     {
         eaten(m, p, t, player);
         return;
@@ -754,7 +754,7 @@ fn hit_boost(m: &mut Machine, p: &Program, t: u32, player: u32) {
 /// Routine 0x8c148: award a caught ghost and select its returning state.
 fn eaten(m: &mut Machine, p: &Program, t: u32, player: u32) {
     m.ram.set_w(UNKNOWN_406FDE, 30);
-    let special = m.ram.w(UNKNOWN_406F94) != 0;
+    let special = m.ram.w(FREEZE_TIMER) != 0;
     let combined = m.ram.w(t + GHOST_KIND) as i16 >= 32;
     let mut code = if special {
         305
@@ -1000,4 +1000,34 @@ fn fifth_caught(m: &mut Machine, p: &Program, t: u32) {
     m.ram.set_b(base, 255);
     m.ram.set_b(base + 16, 128);
     vanish_step(m, p, t);
+}
+
+/// Routine 0x8c63c: save the eaten ghost's current frame while the freeze lasts.
+pub fn frozen_eyes_begin(m: &mut Machine, p: &Program, t: u32) {
+    m.ram.set_b(t + SPRITE, m.ram.b(t + CODE));
+    m.ram.set_l(t + HANDLER, 0x8c64a);
+    frozen_eyes(m, p, t);
+}
+/// Routine 0x8c64a: cycle the frozen ghost, bob, then resume its saved handler.
+pub fn frozen_eyes(m: &mut Machine, p: &Program, t: u32) {
+    if m.ram.w(crate::root::vars::FRAMES) & 1 == 0 {
+        let sprite = m.ram.w(t + SPRITE);
+        let mut index = ((sprite & 15) + 1) & 15;
+        if index == 0 {
+            index = 4;
+            m.residue.d[1] = 4;
+        } else {
+            m.residue.d[1] = (m.residue.d[1] & 0xffff0000) | u32::from(index);
+        }
+        m.ram.set_b(t + CODE, ((sprite & !15) | index) as u8);
+    }
+    let phase = m.ram.b(t + BOB_FRAME).wrapping_add(1);
+    m.ram.set_b(t + BOB_FRAME, phase);
+    m.residue.d[5] = u32::from(phase & 30);
+    m.ram
+        .set_w(t + X_OFFSET, p.w(0x8bb18 + u32::from(phase & 30)));
+    if m.ram.w(FREEZE_TIMER) == 0 {
+        m.ram.set_w(t + SPRITE, u16::from(m.ram.b(t + SPRITE)));
+        m.ram.set_l(t + HANDLER, m.ram.l(t + SAVED_HANDLER));
+    }
 }

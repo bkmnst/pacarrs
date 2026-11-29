@@ -51,14 +51,13 @@ Additional settings.toml fields (omitted fields use defaults):
 ```toml
 # Default: false on macOS, true on Windows/Linux. Explicit values override it.
 vsync = false          # macOS example; omit to use the platform default
-aspect_mode = "crt_3_4" # or "pixel_7_9"
+aspect_mode = "pixel_7_9" # native default; or "crt_3_4"
 scaling = "integer"    # or "smooth"
 rotation = 90          # 0, 90, 180, 270
-scanlines = 0.0        # 0..1
-run_ahead = false     # optional one-frame speculative presentation
-fix_ghost_names = false
+crt = false           # optional fixed GPU scanline/RGB-mask profile
+run_ahead = true      # windowed default; one-frame speculative presentation
+fix_ghost_names = true
 skip_intro = false
-world_select = false
 rumble = true
 volume = 100          # 0..100
 muted = false
@@ -75,8 +74,8 @@ The window requests HiDPI on all platforms. Viewport and overlay geometry use
 physical renderer output pixels in windowed and fullscreen modes.
 On macOS the frontend selects Metal explicitly. The ARM64 build workflow
 uses macOS SDK 26 or newer so AppKit can use the current native window design.
-The opaque game texture disables alpha blending; scanlines and bezel retain
-alpha blending.
+The opaque game texture disables alpha blending. Bezel and OSD textures
+retain alpha blending. The OSD uses uniform scaling and the selected filter.
 
 SDL rotates the native streaming textures, alternating two texture slots.
 The renderer requests adaptive VSync, falling back to regular VSync. During
@@ -123,8 +122,8 @@ and A/S/Q are buttons 1–3; 1/2 start, 5/6 coin; F11 or Alt+Enter fullscreen,
 F9 toggles VSync and starts timing capture, F12 saves a PNG in screenshots/, Escape
 pause menu; QUIT, Cmd+Q/Alt+F4 or window close quits. Two SDL gamepads supply D-pad/left
 stick, Start and Back (coin). Disconnected controllers are removed before
-constructing each frame's controls. Scanlines use an alpha pattern texture;
-an optional RGB/RGBA PNG bezel overlays the output.
+constructing each frame's controls. CRT is an optional GPU fragment-shader
+pass; an optional RGB/RGBA PNG bezel overlays the output.
 
 For host performance diagnosis, press F9 (usually Fn+F9 on a Mac) to toggle
 VSync and start `performance.csv` next to the app. Press it again to compare
@@ -212,9 +211,33 @@ its paused device for this purpose. Callback code never waits for the control
 mutex. Multiple selections before the callback receives them select the last
 code.
 
-The pause menu includes video, audio, jukebox, arcade DIPs and optional
-enhancements. Settings persist immediately. Gameplay enhancements
-`fix_ghost_names`, `skip_intro`, `world_select` default to false and are never
-applied by headless or oracle dispatchers. `rumble` defaults to true.
-Stage selection starts a fresh practice game and freezes the persisted EEPROM
-until application exit. No practice high scores reach the saved board image.
+The pause menu includes VIDEO, AUDIO/JUKEBOX, ARCADE DIPS, ENHANCEMENTS and
+PRACTICE. Free Play, Run-Ahead and `fix_ghost_names` default to ON in the live
+frontend. `skip_intro` defaults to OFF. Explicit preferences in existing
+settings files remain unchanged. Headless and oracle dispatchers never apply
+gameplay enhancements and headless rendering never uses Run-Ahead.
+PRACTICE selects a stage directly; there is no extra World Select switch.
+Practice freezes the persisted EEPROM until application exit.
+
+The presentation gate holds the previous complete frame during a reset or
+stage boot and through skipped instructions. The original board and sound
+initialization still execute normally. Speculative presentation also rejects
+skipped-instruction frames. This changes presentation only.
+
+The `crt` Cargo feature is enabled by default and includes the isolated
+`ncv2-sdl3::crt` module and its shaders. It uses SDL 3.4 GPU render state:
+SPIR-V on Vulkan, MSL on Metal and runtime-compiled DXBC SM5.1 on D3D12.
+The fixed profile applies subtle scanlines and an RGB mask without curvature.
+The UI is drawn after the effect. Unsupported renderers omit the CRT control.
+
+Build SDL without the effect with
+`cargo build -p pacman-arrangement --no-default-features --features sdl3`.
+Core/portable builds use `--no-default-features` and do not depend on SDL or
+OSD at all. A future handheld frontend owns its own screen-fitting policy;
+no desktop effects are required by the core. The legacy `scanlines` setting
+is retained only for old desktop preferences; SDL uses the boolean `crt`.
+
+`tools/build-crt-shader.sh` regenerates the checked-in SPIR-V using
+`glslangValidator` and validates it with `spirv-val`. Neither tool is needed
+for normal builds. Windows shader compilation is covered by a GPU-independent
+unit test. Linux can test the complete pass with an offscreen Vulkan device.

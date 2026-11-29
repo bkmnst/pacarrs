@@ -8143,3 +8143,68 @@ fn release_continuation_entries_match_original() {
         }
     }
 }
+
+#[test]
+fn frozen_eyes_continuations_match_original() {
+    let Some(roms) = roms() else { return };
+    let p = Program::new(&roms).unwrap();
+    let mut rng = Rng(0x8c63c);
+    let mut oracle = OracleTasks::new(&roms);
+    let mut board = ncv2_oracle::Board::new(&roms.maincpu);
+    board.trace_pcs = true;
+    let mut covered = std::collections::BTreeSet::new();
+    for entry in [0x8c63c, 0x8c64a] {
+        for (clock, code, timer, phase) in [
+            (0, 0x6f, 0, 255),
+            (0, 0x64, 1, 15),
+            (0, 0x6f, 1, 31),
+            (1, 0x61, 0xffff, 30),
+            (1, 0x6f, 0, 31),
+        ] {
+            let mut m = random_machine(&mut rng, 0);
+            let task = 0x400d80;
+            m.ram.set_w(task + 46, code);
+            m.ram.set_l(task + 124, 0x898cc);
+            m.ram.set_b(task + 79, phase);
+            m.ram.set_w(0x406e66, clock);
+            m.ram.set_w(0x406f94, timer);
+            m.residue.d = std::array::from_fn(|_| rng.bits() as u32);
+            oracle.registers.d = m.residue.d;
+            let registers = oracle.handler_registers(&m, entry, task);
+            board.ram.copy_from_slice(m.ram.image());
+            board.vdp = m.vdp.clone();
+            board.eeprom.copy_from_slice(&m.eeprom[..]);
+            let outcome = board.call(entry, registers).unwrap();
+            assert!(outcome.faults.is_empty());
+            covered.extend(board.visited.drain(..));
+            let mut expected = m.clone();
+            oracle.run_handler(&mut expected, entry, task);
+            if entry == 0x8c63c {
+                pacman_arrangement::ghost_sprite::frozen_eyes_begin(&mut m, &p, task);
+            } else {
+                pacman_arrangement::ghost_sprite::frozen_eyes(&mut m, &p, task);
+            }
+            let diffs = machine_differences(&m, &expected, 16);
+            assert!(
+                diffs.is_empty(),
+                "entry {entry:x}, clock {clock}, code {code:x}: {diffs:?}"
+            );
+            for reg in [1, 3, 4, 5, 7] {
+                assert_eq!(m.residue.d[reg], oracle.registers.d[reg], "D{reg}");
+            }
+        }
+    }
+    for pc in [0x8c63c, 0x8c66a, 0x8c692, 0x8c694, 0x8c69e] {
+        assert!(covered.contains(&pc), "missing {pc:x}");
+    }
+    if let Some(path) = std::env::var_os("NCV2_FROZEN_EYES_COVERAGE") {
+        std::fs::write(
+            path,
+            covered
+                .iter()
+                .map(|pc| format!("{pc:x}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+    }
+}

@@ -102,3 +102,10 @@ MAME and other dependency credits are retained in [third-party notices](THIRD-PA
 
 Build the optional legacy frontend with
 `--no-default-features --features desktop,audio,gamepad`.
+
+VIDEO defaults to native 7:9, with optional arcade 3:4 correction. INTEGER or
+SMOOTH filtering also applies to the pause menu. The optional `crt` feature
+provides a fixed GPU CRT effect; use `--no-default-features --features sdl3`
+for SDL without the effect. PRACTICE opens world/boss selection directly.
+Free Play, Run-Ahead and corrected names default to ON in windowed play;
+headless/oracle runs retain original gameplay.

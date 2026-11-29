@@ -21,7 +21,7 @@ pub struct DipOption {
 pub struct DipOptions(pub(crate) Vec<DipOption>);
 
 impl DipOptions {
-    /// Coin free-play descriptor and Pac-Man Arrangement difficulty/lives/bonus
+    /// Cabinet free-play descriptor and Pac-Man Arrangement difficulty/lives/bonus
     /// descriptors, used by service setup 0x18cb0 and boot 0x200a.
     pub fn pacman_arrangement(roms: &RomSet) -> Result<Self, DipError> {
         let p = &roms.maincpu;
@@ -35,7 +35,7 @@ impl DipOptions {
         };
         let mut options = Vec::new();
         for (name, descriptor) in [
-            ("FREE PLAY", 0x16488),
+            ("FREE PLAY", 0x164b8),
             ("LIVES", 0x15348),
             ("DIFFICULTY", 0x15340),
             ("BONUS LIFE", 0x15350),
@@ -94,10 +94,10 @@ pub struct EepromChange {
 }
 impl EepromChange {
     pub fn apply(self, image: &mut [u8; 0x800]) -> Result<(), DipError> {
-        if ![0x1e, 0x4c, 0x4e, 0x50].contains(&self.offset)
+        if ![0x2a, 0x4c, 0x4e, 0x50].contains(&self.offset)
             || self.value
                 >= match self.offset {
-                    0x1e => 2,
+                    0x2a => 2,
                     0x4e => 5,
                     _ => 3,
                 }

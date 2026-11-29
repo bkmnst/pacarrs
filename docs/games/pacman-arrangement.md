@@ -201,6 +201,11 @@ only the low byte of D1, and `0x94fc6` also preserves the upper bytes.
 
 ## Quirks
 
+- Freeze-eaten ghost `0x8c63c` saves its current code into the high sprite
+  byte, then continues at `0x8c64a`. The animation wraps the low nibble to
+  frame 4, never 0; the frozen interval uses the bob-table offset without
+  the ordinary attribute adjustment. Expiry restores the saved handler.
+
 - The ghost-family selector at `0x8ba38` contains direct `0x8bb38` entries
   in addition to sprite-family constructors. During a turn (`+101 != 0`,
   `+54 != 2`) these go directly to rotation without reading a sprite table.

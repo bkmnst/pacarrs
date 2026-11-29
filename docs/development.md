@@ -131,3 +131,19 @@ NCV2_DUMPS=/path/to/dumps cargo test --release -p pacman-arrangement --test dump
 Replay checks native RAM, VDP, EEPROM, graphics bank and all outgoing register
 bits consumed by native handlers. The test returns immediately when NCV2_DUMPS
 is unset. An unresolved dump fails the test with its filename and differences.
+
+## Private practice crash replays
+
+To exercise a private recording from clean stage boots with Skip Intro,
+corrected names and Run-Ahead enabled:
+
+```sh
+NCV2_PRACTICE_INPUTS=/path/to/crash.inputs \
+NCV2_PRACTICE_EEPROM=/path/to/crash.inputs.eeprom \
+cargo test --release -p pacman-arrangement --test practice_replays -- --nocapture
+```
+
+`NCV2_PRACTICE_STAGES=1,3,7,11,15,19,23` selects internal round numbers.
+The test reads the input EEPROM without saving changes. It does not reconstruct
+the historical timing of pause-menu actions; recordings still contain cabinet
+inputs only. Never commit the private recording or EEPROM.

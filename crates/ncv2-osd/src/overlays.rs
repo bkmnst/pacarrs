@@ -7,8 +7,8 @@ struct Toast {
     text: String,
     remaining: Duration,
 }
-/// Bounded FIFO: only the visible toast's lifetime advances. New messages
-/// do not shorten the visible message. The corner defaults to top right.
+/// A single visible message. New events replace the previous toast and
+/// restart its lifetime. The corner defaults to top right.
 #[derive(Debug, Clone, Default)]
 pub struct ToastQueue {
     queue: VecDeque<Toast>,
@@ -18,9 +18,7 @@ impl ToastQueue {
         if lifetime.is_zero() {
             return;
         }
-        if self.queue.len() == 8 {
-            self.queue.pop_back();
-        }
+        self.queue.clear();
         self.queue.push_back(Toast {
             text: text.into().chars().take(80).collect(),
             remaining: lifetime,

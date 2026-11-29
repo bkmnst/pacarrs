@@ -31,10 +31,12 @@ native `>` tile supplies the cursor. The optional black shadow is drawn at
 (+1,+1). No extracted ROM or external font assets are stored here.
 
 Settings are validated choice indices; `Setting::label` exposes their labels.
-Aspect: 0 CRT 3:4, 1 PIXEL 7:9; Scaling: 0 INTEGER, 1 SMOOTH;
+Aspect: 0 PIXEL 7:9, 1 ARCADE 3:4; Scaling: 0 INTEGER, 1 SMOOTH;
 Rotation: 0/1/2/3 = 0/90/180/270 degrees; RunAhead: 0 ARCADE, 1 FAST -1F;
 Pitch: 0 ARCADE, 1 GBA +1 ST. VSync, SidePanels and Mute: 0 OFF, 1 ON.
-Scanlines and Volume are percentages (0–100, menu steps of 5).
+Volume is a percentage (0–100, menu steps of 5). CRT is a boolean capability
+that the host can omit with `set_crt_available(false)`. PRACTICE opens stage
+selection directly. New toasts replace the current message immediately.
 
 Pass held `CabinetInputs` directly to `update`, or maintain `MenuInputs` with
 `set_key` for Arrow keys, Enter/Space and Escape/Backspace. Direction repeat
@@ -44,12 +46,12 @@ the OSD. The caller supplies elapsed durations, independently of emulated frames
 
 `EepromChanged` describes a logical big-endian settings-word write. `apply`
 updates its two bytes and the wrapping checksum at 0x94–0x95. Free play is
-0x1e, Arrangement difficulty 0x4c, lives 0x4e, bonus 0x50. Labels and choice
+0x2a, Arrangement difficulty 0x4c, lives 0x4e, bonus 0x50. Labels and choice
 order come from program ROM service descriptors. Apply to the host image,
 persist using host code and restart the board to load the new settings into
 runtime RAM. An unloaded menu displays `ROM REQUIRED` in ARCADE DIPS.
 
-`ToastQueue` displays up to eight sequential notifications at the top right,
+`ToastQueue` displays the latest notification at the top right,
 fading over the last 250ms. Its clock advances only through `update`.
 `SidePanels` takes explicit left/right margin rectangles in final display
 pixels and a `HudSnapshot`; set `tate` for portrait cabinets. Size the margins

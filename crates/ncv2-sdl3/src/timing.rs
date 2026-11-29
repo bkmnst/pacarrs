@@ -74,7 +74,7 @@ impl FrameClock {
             std::thread::sleep(delay);
             return;
         }
-        std::thread::sleep(delay.saturating_sub(Duration::from_millis(2)));
+        std::thread::sleep(delay.saturating_sub(Duration::from_micros(200)));
         while Instant::now() < self.next {
             std::hint::spin_loop();
         }

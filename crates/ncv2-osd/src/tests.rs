@@ -49,7 +49,7 @@ fn navigation_edges_repeat_back_and_opening_key() {
     assert!(menu.update(down, Duration::from_secs(20)).is_empty());
     menu.open(MenuInputs::default());
     press(&mut menu, "ArrowUp");
-    assert_eq!(menu.selected(), 6);
+    assert_eq!(menu.selected(), 7);
     assert_eq!(press(&mut menu, "Enter"), vec![OsdAction::Quit]);
     menu.open(MenuInputs::default());
     press(&mut menu, "ArrowDown");
@@ -67,13 +67,7 @@ fn every_video_audio_setting_and_jukebox() {
         // Defaults: VSync/side panels ON, other video settings zero.
         let old = menu.settings.get(setting);
         let actions = press(&mut menu, "ArrowRight");
-        let expected = if setting == Setting::Scanlines {
-            5
-        } else if old == 1 {
-            0
-        } else {
-            1
-        };
+        let expected = if old == 1 { 0 } else { 1 };
         assert_eq!(
             actions,
             vec![OsdAction::SettingChanged {
@@ -93,15 +87,20 @@ fn every_video_audio_setting_and_jukebox() {
     press(&mut menu, "ArrowRight");
     assert_eq!(menu.settings.get(Setting::Rotation), 0);
     press(&mut menu, "ArrowDown");
-    for _ in 0..30 {
-        press(&mut menu, "ArrowRight");
-    }
-    assert_eq!(menu.settings.get(Setting::Scanlines), 100);
-    assert!(press(&mut menu, "ArrowRight").is_empty());
-    for _ in 0..30 {
-        press(&mut menu, "ArrowLeft");
-    }
-    assert_eq!(menu.settings.get(Setting::Scanlines), 0);
+    assert_eq!(
+        press(&mut menu, "ArrowRight"),
+        vec![OsdAction::SettingChanged {
+            setting: Setting::Crt,
+            value: 1
+        }]
+    );
+    assert_eq!(
+        press(&mut menu, "ArrowRight"),
+        vec![OsdAction::SettingChanged {
+            setting: Setting::Crt,
+            value: 0
+        }]
+    );
     page(&mut menu, 3, MenuPage::Audio);
     assert!(press(&mut menu, "ArrowRight").is_empty());
     press(&mut menu, "ArrowLeft");
@@ -157,22 +156,21 @@ fn cabinet_controls_and_opposites() {
 }
 
 #[test]
-fn toast_fifo_expiration_stalls_and_capacity() {
+fn toasts_replace_immediately_and_expire_from_latest_change() {
     let mut queue = ToastQueue::default();
-    queue.push("IGNORED", Duration::ZERO);
-    assert!(queue.is_empty());
-    queue.push("SCREENSHOT SAVED", Duration::from_secs(2));
-    queue.push("GAMEPAD CONNECTED", Duration::from_secs(1));
-    queue.update(Duration::from_millis(1999));
-    assert_eq!(queue.current(), Some("SCREENSHOT SAVED"));
+    queue.push("OLD", Duration::from_secs(2));
+    queue.update(Duration::from_millis(1500));
+    queue.push("NEW", Duration::from_secs(1));
+    assert_eq!(queue.current(), Some("NEW"));
+    assert_eq!(queue.len(), 1);
+    queue.update(Duration::from_millis(999));
+    assert_eq!(queue.current(), Some("NEW"));
     queue.update(Duration::from_millis(1));
-    assert_eq!(queue.current(), Some("GAMEPAD CONNECTED"));
-    queue.update(Duration::from_secs(10));
     assert!(queue.is_empty());
     for _ in 0..20 {
-        queue.push("VSYNC OFF", Duration::from_secs(1));
+        queue.push("LAST", Duration::from_secs(1));
     }
-    assert_eq!(queue.len(), 8);
+    assert_eq!(queue.len(), 1);
 }
 
 #[test]
@@ -366,13 +364,13 @@ fn local_rom_font_and_operator_menu() {
     let dips = DipOptions::pacman_arrangement(&roms).unwrap();
     assert_eq!(
         dips.options().iter().map(|o| o.offset).collect::<Vec<_>>(),
-        [0x1e, 0x4e, 0x4c, 0x50]
+        [0x2a, 0x4e, 0x4c, 0x50]
     );
     let mut image = [0; 0x800];
     let mut menu = OsdMenu::default();
     menu.set_dips(dips, &image);
     page(&mut menu, 4, MenuPage::ArcadeDips);
-    for (offset, count) in [(0x1e, 2), (0x4e, 5), (0x4c, 3), (0x50, 3)] {
+    for (offset, count) in [(0x2a, 2), (0x4e, 5), (0x4c, 3), (0x50, 3)] {
         for value in (1..count).chain(std::iter::once(0)) {
             let actions = press(&mut menu, "ArrowRight");
             assert_eq!(
@@ -389,36 +387,10 @@ fn local_rom_font_and_operator_menu() {
 }
 
 #[test]
-fn practice_is_opt_in_and_stage_actions_are_explicit() {
+fn practice_stage_actions_do_not_need_an_extra_enable_switch() {
     let mut menu = OsdMenu::default();
-    page(&mut menu, 5, MenuPage::Enhancements);
-    assert_eq!(menu.settings.get(Setting::WorldSelect), 0);
-    for _ in 0..4 {
-        press(&mut menu, "ArrowDown");
-    }
-    assert!(press(&mut menu, "Enter").is_empty());
-    assert_eq!(menu.page(), MenuPage::Enhancements);
-    press(&mut menu, "ArrowUp");
-    assert_eq!(
-        press(&mut menu, "ArrowRight"),
-        vec![OsdAction::SettingChanged {
-            setting: Setting::WorldSelect,
-            value: 1
-        }]
-    );
-    press(&mut menu, "ArrowDown");
-    press(&mut menu, "Enter");
-    assert_eq!(menu.page(), MenuPage::StageSelect);
     for (index, stage) in [1, 3, 7, 11, 15, 19, 23].into_iter().enumerate() {
-        menu.open(MenuInputs::default());
-        for _ in 0..5 {
-            press(&mut menu, "ArrowDown");
-        }
-        press(&mut menu, "Enter");
-        for _ in 0..4 {
-            press(&mut menu, "ArrowDown");
-        }
-        press(&mut menu, "Enter");
+        page(&mut menu, 6, MenuPage::Practice);
         for _ in 0..index {
             press(&mut menu, "ArrowDown");
         }
@@ -428,4 +400,30 @@ fn practice_is_opt_in_and_stage_actions_are_explicit() {
         );
         assert!(!menu.is_open());
     }
+}
+
+#[test]
+fn frontend_without_crt_omits_only_that_video_control() {
+    let mut menu = OsdMenu::default();
+    menu.set_crt_available(false);
+    page(&mut menu, 2, MenuPage::Video);
+    for _ in 0..3 {
+        press(&mut menu, "ArrowDown");
+    }
+    assert_eq!(
+        press(&mut menu, "ArrowRight"),
+        vec![OsdAction::SettingChanged {
+            setting: Setting::VSync,
+            value: 0
+        }]
+    );
+    press(&mut menu, "ArrowDown");
+    assert_eq!(
+        press(&mut menu, "ArrowRight"),
+        vec![OsdAction::SettingChanged {
+            setting: Setting::RunAhead,
+            value: 0
+        }]
+    );
+    assert_eq!(menu.settings.get(Setting::Crt), 0);
 }

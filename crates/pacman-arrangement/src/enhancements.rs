@@ -9,6 +9,9 @@ pub struct Enhancements {
     /// Consumed at the first clean round setup after a new game starts.
     pub stage: Option<u16>,
     pub haptic: bool,
+    /// Presentation events; never stored in emulated RAM.
+    pub hide_intro: bool,
+    pub round_ready: bool,
 }
 
 #[allow(missing_debug_implementations)] // The wrapped host dispatcher is opaque.
@@ -19,6 +22,10 @@ pub struct EnhancedTasks<'a> {
 }
 impl Tasks for EnhancedTasks<'_> {
     fn run(&mut self, m: &mut Machine, handler: u32, task: u32) {
+        if self.options.skip_intro && matches!(handler, 0x3e396 | 0x3e960) {
+            self.options.hide_intro = true;
+            self.options.round_ready = false;
+        }
         if self.options.skip_intro
             && matches!(handler, 0x3e396 | 0x3e960)
             && m.ram.w(task + 54) == 4
@@ -39,6 +46,9 @@ impl Tasks for EnhancedTasks<'_> {
             crate::attract::start_with_names(m, self.program, task, true);
         } else {
             self.tasks.run(m, handler, task);
+        }
+        if handler == 0x9e1e4 && m.ram.l(task + 28) == 0x9e79a {
+            self.options.round_ready = true;
         }
         for (i, old) in before.into_iter().enumerate() {
             let code = m.ram.w(ncv2_core::system::global(864) + 2 * i as u32);

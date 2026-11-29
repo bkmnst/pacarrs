@@ -3,7 +3,10 @@ mod input;
 mod startup;
 pub use startup::{request_rom, show_fatal};
 mod activity;
+#[cfg(feature = "crt")]
+mod crt;
 mod diagnostics;
+mod presentation;
 mod timing;
 use anyhow::{Result, anyhow, ensure};
 use ncv2_audio::playback::{AudioBuffer, Playback};
@@ -85,6 +88,9 @@ pub trait Game {
     fn osd_action(&mut self, _action: &OsdAction) -> Result<()> {
         Ok(())
     }
+    fn presentation_ready(&self) -> bool {
+        true
+    }
     fn rumble(&mut self) -> bool {
         false
     }
@@ -145,7 +151,7 @@ pub struct Settings {
     pub rotation: u16,
     pub square_pixels: bool,
     pub smooth: bool,
-    pub scanlines: f32,
+    pub crt: bool,
     pub fullscreen: bool,
     pub vsync: bool,
     pub run_ahead: bool,
@@ -159,12 +165,12 @@ impl Default for Settings {
             screenshots: "screenshots".into(),
             bezel_path: None,
             rotation: 90,
-            square_pixels: false,
+            square_pixels: true,
             smooth: false,
-            scanlines: 0.0,
+            crt: false,
             fullscreen: false,
             vsync: !cfg!(target_os = "macos"),
-            run_ahead: false,
+            run_ahead: true,
             stick_mode: ncv2_input::StickMode::FourWay,
             stick_deadzone: 0.35,
         }
@@ -192,10 +198,20 @@ pub fn run(
         .high_pixel_density()
         .resizable()
         .build()?;
-    #[cfg(target_os = "macos")]
+    #[cfg(feature = "crt")]
+    let mut canvas = crt::canvas(window, video.current_video_driver() != "dummy")?;
+    #[cfg(all(not(feature = "crt"), target_os = "macos"))]
     let mut canvas = sdl3::render::create_renderer(window, Some(c"metal"))?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(feature = "crt"), not(target_os = "macos")))]
     let mut canvas = sdl3::render::create_renderer(window, None)?;
+    #[cfg(feature = "crt")]
+    let crt = match crt::Crt::new(&canvas) {
+        Ok(pass) => Some(pass),
+        Err(error) => {
+            eprintln!("CRT unavailable: {error:#}");
+            None
+        }
+    };
     let mut vsync = settings.vsync;
     configure_vsync(&canvas, vsync)?;
     // The SDL wrapper does not expose SDL_GetRendererName yet. The returned
@@ -228,25 +244,20 @@ pub fn run(
     let mut texture_index = 0usize;
     let font = game.osd_font();
     let mut menu = game.osd_menu();
+    #[cfg(feature = "crt")]
+    menu.set_crt_available(crt.is_some());
+    #[cfg(not(feature = "crt"))]
+    menu.set_crt_available(false);
     let mut toasts = ToastQueue::default();
-    let mut overlay = creator.create_texture_streaming(PixelFormat::ARGB8888, 384, 320)?;
+    let mut overlay_size = (320usize, 224usize);
+    let mut overlay = creator.create_texture_streaming(PixelFormat::ARGB8888, 320, 224)?;
     overlay.set_blend_mode(sdl3::render::BlendMode::Blend);
-    let mut overlay_pixels = vec![0u32; 384 * 320];
+    let mut overlay_pixels = vec![0u32; 320 * 224];
     let mut overlay_visible = false;
     let mut menu_keys = MenuInputs::default();
     let mut last_ui = std::time::Instant::now();
     let mut pad_pause_held = false;
     let mut open_requested = false;
-
-    let mut scanlines = creator.create_texture_streaming(PixelFormat::ARGB8888, 1, 288)?;
-    scanlines.set_blend_mode(sdl3::render::BlendMode::Blend);
-    scanlines.with_lock(None, |bytes, pitch| {
-        bytes.fill(0);
-        let alpha = (settings.scanlines.clamp(0.0, 1.0) * 255.0) as u32;
-        for y in (1..288).step_by(2) {
-            bytes[y * pitch..y * pitch + 4].copy_from_slice(&(alpha << 24).to_ne_bytes());
-        }
-    })?;
     let mut bezel = None;
     if let Some(path) = &settings.bezel_path {
         let mut decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path)?));
@@ -400,11 +411,14 @@ pub fn run(
                     mouse_activity = std::time::Instant::now();
                 }
                 Event::GamepadRemoved { .. } => {
-                    toasts.push("GAMEPAD DISCONNECTED", std::time::Duration::from_secs(2));
+                    toasts.push(
+                        "GAMEPAD DISCONNECTED",
+                        std::time::Duration::from_millis(900),
+                    );
                     pads.retain(|(_, pad)| pad.connected());
                 }
                 Event::GamepadAdded { which, .. } => {
-                    toasts.push("GAMEPAD CONNECTED", std::time::Duration::from_secs(2));
+                    toasts.push("GAMEPAD CONNECTED", std::time::Duration::from_millis(900));
                     pads.retain(|(_, pad)| pad.connected());
                     if !pads.iter().any(|(_, pad)| pad.id().ok() == Some(which))
                         && let Some(player) =
@@ -431,7 +445,7 @@ pub fn run(
                     })?;
                     toasts.push(
                         format!("VSYNC {}", if vsync { "ON" } else { "OFF" }),
-                        std::time::Duration::from_secs(2),
+                        std::time::Duration::from_millis(900),
                     );
                     if let Some(log) = &mut diagnostics {
                         log.change_vsync(vsync)?;
@@ -486,7 +500,7 @@ pub fn run(
                     encoder.set_color(png::ColorType::Rgb);
                     encoder.set_depth(png::BitDepth::Eight);
                     encoder.write_header()?.write_image_data(&rgb)?;
-                    toasts.push("SCREENSHOT SAVED", std::time::Duration::from_secs(2));
+                    toasts.push("SCREENSHOT SAVED", std::time::Duration::from_millis(900));
                 }
                 Event::KeyDown {
                     keycode: Some(Keycode::Q),
@@ -589,7 +603,7 @@ pub fn run(
                 OsdAction::Quit => break 'running,
                 OsdAction::SettingChanged { setting, value } => {
                     match setting {
-                        Setting::Aspect => settings.square_pixels = value != 0,
+                        Setting::Aspect => settings.square_pixels = value == 0,
                         Setting::Scaling => {
                             settings.smooth = value != 0;
                             for texture in &mut textures {
@@ -601,7 +615,7 @@ pub fn run(
                             }
                         }
                         Setting::Rotation => settings.rotation = value * 90,
-                        Setting::Scanlines => settings.scanlines = f32::from(value) / 100.0,
+                        Setting::Crt => settings.crt = value != 0,
                         Setting::VSync => {
                             configure_vsync(&canvas, value != 0)?;
                             vsync = value != 0;
@@ -631,7 +645,7 @@ pub fn run(
                     }
                     toasts.push(
                         format!("{}: {}", setting.name(), setting.label(value)),
-                        std::time::Duration::from_secs(2),
+                        std::time::Duration::from_millis(900),
                     );
                 }
                 OsdAction::SelectStage(_) => toasts.push(
@@ -640,9 +654,11 @@ pub fn run(
                 ),
                 OsdAction::EepromChanged(_) => toasts.push(
                     "ARCADE DIPS APPLIED - RESTARTED",
-                    std::time::Duration::from_secs(2),
+                    std::time::Duration::from_millis(900),
                 ),
-                OsdAction::Restart => toasts.push("RESTARTED", std::time::Duration::from_secs(2)),
+                OsdAction::Restart => {
+                    toasts.push("RESTARTED", std::time::Duration::from_millis(900))
+                }
                 OsdAction::PlayTrack(code) => {
                     if let Some(control) = &realtime {
                         control.play_sound_code(code);
@@ -676,7 +692,7 @@ pub fn run(
                     stream.resume()?;
                     device_paused = false;
                 }
-                texture_ready = false;
+                // Keep the last complete frame until the restarted game is ready.
             }
         }
         if previous_page == MenuPage::Jukebox
@@ -769,7 +785,7 @@ pub fn run(
         }
         let step_time = step_start.elapsed();
         let upload_start = std::time::Instant::now();
-        if steps > 0 || !texture_ready {
+        if (steps > 0 || !texture_ready) && game.presentation_ready() {
             let next = if texture_ready {
                 texture_index ^ 1
             } else {
@@ -808,47 +824,62 @@ pub fn run(
         };
         canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
         canvas.clear();
-        canvas.copy_ex(
-            &textures[texture_index],
-            None,
-            FRect::new((w as f32 - rw) / 2.0, (h as f32 - rh) / 2.0, rw, rh),
-            f64::from(settings.rotation),
-            None,
-            false,
-            false,
-        )?;
-        if settings.scanlines > 0.0 {
-            scanlines.with_lock(None, |bytes, pitch| {
-                bytes.fill(0);
-                let alpha = (settings.scanlines.clamp(0.0, 1.0) * 255.0) as u32;
-                for y in (1..288).step_by(2) {
-                    bytes[y * pitch..y * pitch + 4].copy_from_slice(&(alpha << 24).to_ne_bytes());
-                }
-            })?;
-            canvas.copy(
-                &scanlines,
+        if texture_ready {
+            #[cfg(feature = "crt")]
+            if settings.crt
+                && let Some(crt) = &crt
+            {
+                crt.begin(settings.rotation, height)?;
+            }
+            canvas.copy_ex(
+                &textures[texture_index],
                 None,
-                FRect::new(
-                    (w as f32 - width) / 2.0,
-                    (h as f32 - height) / 2.0,
-                    width,
-                    height,
-                ),
+                FRect::new((w as f32 - rw) / 2.0, (h as f32 - rh) / 2.0, rw, rh),
+                f64::from(settings.rotation),
+                None,
+                false,
+                false,
             )?;
+        }
+        #[cfg(feature = "crt")]
+        if settings.crt
+            && let Some(crt) = &crt
+        {
+            crt.end()?;
         }
         if let Some(bezel) = &bezel {
             canvas.copy(bezel, None, None)?;
         }
+        let layout = presentation::overlay(w, h, settings.smooth);
+        if overlay_size != layout.size {
+            overlay = creator.create_texture_streaming(
+                PixelFormat::ARGB8888,
+                layout.size.0 as u32,
+                layout.size.1 as u32,
+            )?;
+            overlay.set_blend_mode(sdl3::render::BlendMode::Blend);
+            overlay_size = layout.size;
+            overlay_pixels.resize(overlay_size.0 * overlay_size.1, 0);
+        }
+        overlay.set_scale_mode(if settings.smooth {
+            sdl3::render::ScaleMode::Linear
+        } else {
+            sdl3::render::ScaleMode::Nearest
+        });
         if menu.is_open() || had_toast || !toasts.is_empty() || overlay_visible {
             overlay_pixels.fill(0);
-            let mut surface = Surface::new(&mut overlay_pixels, 384, 320);
+            let mut surface = Surface::new(&mut overlay_pixels, overlay_size.0, overlay_size.1);
             menu.render(&mut surface, &font);
             toasts.render(&mut surface, &font);
-            overlay.update(None, bytemuck::cast_slice(&overlay_pixels), 384 * 4)?;
+            overlay.update(
+                None,
+                bytemuck::cast_slice(&overlay_pixels),
+                overlay_size.0 * 4,
+            )?;
             overlay_visible = menu.is_open() || !toasts.is_empty();
         }
         if overlay_visible {
-            canvas.copy(&overlay, None, None)?;
+            canvas.copy(&overlay, None, layout.rect)?;
         }
         canvas.present();
         let present_time = present_start.elapsed();
@@ -886,7 +917,7 @@ pub fn run(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    static SDL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static SDL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test]
     fn padded_texture_rows_preserve_native_pixels() {
         struct Pattern;
@@ -929,10 +960,12 @@ mod tests {
         }
         impl Game for Frames {
             fn step(&mut self, _: CabinetInputs) -> Result<std::time::Duration> {
-                self.steps += 1;
-                if self.steps == 4 {
+                // Catch-up may advance multiple board frames per present.
+                // Finish after exercising three uploads, independently of host load.
+                if self.renders == 3 {
                     return Err(anyhow!("finished"));
                 }
+                self.steps += 1;
                 Ok(std::time::Duration::from_secs_f64(1.0 / 60.0))
             }
             fn render(&mut self, pixels: &mut [u32]) {
@@ -962,6 +995,7 @@ mod tests {
             );
             assert_eq!(result.unwrap_err().to_string(), "finished");
             assert_eq!(game.renders, 3);
+            assert!(game.steps >= 3);
             assert!(
                 start.elapsed() >= std::time::Duration::from_millis(40),
                 "game must remain paced with vsync={vsync}"

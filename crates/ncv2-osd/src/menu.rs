@@ -48,7 +48,7 @@ pub enum Setting {
     Aspect,
     Scaling,
     Rotation,
-    Scanlines,
+    Crt,
     VSync,
     RunAhead,
     SidePanels,
@@ -58,14 +58,13 @@ pub enum Setting {
     FixGhostNames,
     SkipIntro,
     Rumble,
-    WorldSelect,
 }
 impl Setting {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 13] = [
         Self::Aspect,
         Self::Scaling,
         Self::Rotation,
-        Self::Scanlines,
+        Self::Crt,
         Self::VSync,
         Self::RunAhead,
         Self::SidePanels,
@@ -75,14 +74,13 @@ impl Setting {
         Self::FixGhostNames,
         Self::SkipIntro,
         Self::Rumble,
-        Self::WorldSelect,
     ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Aspect => "ASPECT",
             Self::Scaling => "SCALING",
             Self::Rotation => "ROTATION",
-            Self::Scanlines => "SCANLINES",
+            Self::Crt => "CRT",
             Self::VSync => "VSYNC",
             Self::RunAhead => "RUN-AHEAD",
             Self::SidePanels => "SIDE PANELS",
@@ -92,12 +90,11 @@ impl Setting {
             Self::FixGhostNames => "FIX GHOST NAMES",
             Self::SkipIntro => "SKIP INTRO",
             Self::Rumble => "RUMBLE",
-            Self::WorldSelect => "WORLD SELECT",
         }
     }
     fn count(self) -> u16 {
         match self {
-            Self::Scanlines | Self::Volume => 101,
+            Self::Volume => 101,
             Self::Rotation => 4,
             _ => 2,
         }
@@ -105,11 +102,11 @@ impl Setting {
     pub fn label(self, value: u16) -> String {
         let value = value.min(self.count() - 1);
         match self {
-            Self::Scanlines | Self::Volume => format!("{value}%"),
+            Self::Volume => format!("{value}%"),
             Self::Rotation => (value * 90).to_string(),
             _ => {
                 let choices = match self {
-                    Self::Aspect => ["CRT 3:4", "PIXEL 7:9"],
+                    Self::Aspect => ["PIXEL 7:9", "ARCADE 3:4"],
                     Self::Scaling => ["INTEGER", "SMOOTH"],
                     Self::RunAhead => ["ARCADE", "FAST -1F"],
                     Self::Pitch => ["ARCADE", "GBA +1 ST"],
@@ -122,12 +119,12 @@ impl Setting {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    values: [u16; 14],
+    values: [u16; 13],
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            values: [0, 0, 0, 0, 1, 0, 1, 100, 0, 0, 0, 0, 1, 0],
+            values: [0, 0, 0, 0, 1, 1, 0, 100, 0, 0, 1, 0, 1],
         }
     }
 }
@@ -148,7 +145,7 @@ pub enum MenuPage {
     ArcadeDips,
     Jukebox,
     Enhancements,
-    StageSelect,
+    Practice,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OsdAction {
@@ -195,6 +192,7 @@ impl Repeat {
 #[derive(Debug, Clone)]
 pub struct OsdMenu {
     pub settings: Settings,
+    video_settings: Vec<Setting>,
     page: MenuPage,
     selected: usize,
     repeats: [Repeat; 6],
@@ -213,6 +211,7 @@ impl OsdMenu {
     pub fn new(settings: Settings) -> Self {
         Self {
             settings,
+            video_settings: Setting::ALL[..6].to_vec(),
             page: MenuPage::Main,
             selected: 0,
             repeats: std::array::from_fn(|_| Repeat::default()),
@@ -221,6 +220,17 @@ impl OsdMenu {
             track: 0,
             track_count: 0,
             open: false,
+        }
+    }
+    /// Frontends without the optional effect omit its control entirely.
+    pub fn set_crt_available(&mut self, available: bool) {
+        self.video_settings = Setting::ALL[..6]
+            .iter()
+            .copied()
+            .filter(|s| available || *s != Setting::Crt)
+            .collect();
+        if self.page == MenuPage::Video {
+            self.selected = self.selected.min(self.video_settings.len() - 1);
         }
     }
     /// Set the playable sound IDs supplied by the host as a contiguous range
@@ -270,13 +280,13 @@ impl OsdMenu {
     }
     fn count(&self) -> usize {
         match self.page {
-            MenuPage::Main => 7,
-            MenuPage::Video => 6,
+            MenuPage::Main => 8,
+            MenuPage::Video => self.video_settings.len(),
             MenuPage::Audio => 4,
             MenuPage::ArcadeDips => self.dips.0.len().max(1),
             MenuPage::Jukebox => 2,
-            MenuPage::Enhancements => 5,
-            MenuPage::StageSelect => 7,
+            MenuPage::Enhancements => 3,
+            MenuPage::Practice => 7,
         }
     }
     fn enter(&mut self, page: MenuPage) {
@@ -294,7 +304,10 @@ impl OsdMenu {
                     self.open = false;
                     return vec![OsdAction::Resume];
                 }
-                MenuPage::StageSelect => self.enter(MenuPage::Enhancements),
+                MenuPage::Practice => {
+                    self.enter(MenuPage::Main);
+                    self.selected = 6;
+                }
                 MenuPage::Jukebox => {
                     self.enter(MenuPage::Audio);
                     self.selected = 3;
@@ -332,6 +345,7 @@ impl OsdMenu {
                     3 => self.enter(MenuPage::Audio),
                     4 => self.enter(MenuPage::ArcadeDips),
                     5 => self.enter(MenuPage::Enhancements),
+                    6 => self.enter(MenuPage::Practice),
                     _ => {
                         self.open = false;
                         return vec![OsdAction::Quit];
@@ -346,13 +360,7 @@ impl OsdMenu {
             }
             return Vec::new();
         }
-        if self.page == MenuPage::Enhancements && self.selected == 4 {
-            if confirm && self.settings.get(Setting::WorldSelect) != 0 {
-                self.enter(MenuPage::StageSelect);
-            }
-            return Vec::new();
-        }
-        if self.page == MenuPage::StageSelect {
+        if self.page == MenuPage::Practice {
             if confirm {
                 self.open = false;
                 return vec![OsdAction::SelectStage(if self.selected == 6 {
@@ -406,16 +414,13 @@ impl OsdMenu {
                 })];
             }
         } else {
-            let index = if self.page == MenuPage::Enhancements {
-                10 + self.selected
-            } else if self.page == MenuPage::Audio {
-                7 + self.selected
-            } else {
-                self.selected
+            let setting = match self.page {
+                MenuPage::Enhancements => Setting::ALL[10 + self.selected],
+                MenuPage::Audio => Setting::ALL[7 + self.selected],
+                _ => self.video_settings[self.selected],
             };
-            let setting = Setting::ALL[index];
             let old = self.settings.get(setting);
-            let value = if matches!(setting, Setting::Scanlines | Setting::Volume) {
+            let value = if matches!(setting, Setting::Volume) {
                 if left {
                     old.saturating_sub(5)
                 } else {
@@ -437,11 +442,7 @@ impl OsdMenu {
             return;
         }
         let width = surface.width.min(320) as u32;
-        let row_height = if self.page == MenuPage::ArcadeDips {
-            24
-        } else {
-            12
-        };
+        let row_height = 16;
         let height = surface.height.min(self.count() * row_height + 36);
         let x = (surface.width.saturating_sub(width as usize) / 2).min(i32::MAX as usize) as i32;
         let y = (surface.height.saturating_sub(height) / 2).min(i32::MAX as usize) as i32;
@@ -459,10 +460,10 @@ impl OsdMenu {
             MenuPage::Main => "PAUSED",
             MenuPage::Video => "VIDEO",
             MenuPage::Audio => "AUDIO",
-            MenuPage::ArcadeDips => "ARCADE DIPS - RESTART TO APPLY",
+            MenuPage::ArcadeDips => "ARCADE DIPS",
             MenuPage::Jukebox => "JUKEBOX",
-            MenuPage::Enhancements => "ENHANCEMENTS / PRACTICE",
-            MenuPage::StageSelect => "STAGE SELECT - PRACTICE",
+            MenuPage::Enhancements => "ENHANCEMENTS",
+            MenuPage::Practice => "PRACTICE - SELECT STAGE",
         };
         font.text(
             surface,
@@ -481,6 +482,7 @@ impl OsdMenu {
                     "AUDIO",
                     "ARCADE DIPS",
                     "ENHANCEMENTS",
+                    "PRACTICE",
                     "QUIT",
                 ][i]
                     .into(),
@@ -488,11 +490,11 @@ impl OsdMenu {
                     if self.page == MenuPage::Audio && i == 3 {
                         "JUKEBOX".into()
                     } else {
-                        let setting = Setting::ALL[if self.page == MenuPage::Audio {
-                            i + 7
+                        let setting = if self.page == MenuPage::Audio {
+                            Setting::ALL[i + 7]
                         } else {
-                            i
-                        }];
+                            self.video_settings[i]
+                        };
                         format!(
                             "{}: {}",
                             setting.name(),
@@ -505,18 +507,14 @@ impl OsdMenu {
                     |o| format!("{}: {}", o.name, o.choices[usize::from(self.dip_values[i])]),
                 ),
                 MenuPage::Enhancements => {
-                    if i == 4 {
-                        "STAGE SELECT".into()
-                    } else {
-                        let setting = Setting::ALL[10 + i];
-                        format!(
-                            "{}: {}",
-                            setting.name(),
-                            setting.label(self.settings.get(setting))
-                        )
-                    }
+                    let setting = Setting::ALL[10 + i];
+                    format!(
+                        "{}: {}",
+                        setting.name(),
+                        setting.label(self.settings.get(setting))
+                    )
                 }
-                MenuPage::StageSelect => {
+                MenuPage::Practice => {
                     if i == 6 {
                         "ROBOT GHOST".into()
                     } else {
