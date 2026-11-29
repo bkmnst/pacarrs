@@ -24,6 +24,7 @@ const X: u32 = 36;
 /// Visibility word.
 const VISIBLE: u32 = 52;
 pub const HANDLERS: &[Native] = &[
+    Native::new(0x9f1f2, depart),
     Native::new(0x9f182, wait),
     Native::new(0x9f192, animate),
     Native::new(0x9f218, expire),

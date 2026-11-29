@@ -471,11 +471,21 @@ impl Session {
     }
 
     fn save_crash(&self, error: &anyhow::Error) -> Result<String> {
+        let error = anyhow!(
+            "{error:#}\nRuntime: frame={}, round={}, phase={}, practice={}, run_ahead={}, fix_ghost_names={}, skip_intro={}\nReplay note: pause-menu Stage Select and Restart actions are not recorded in the input file.",
+            self.frames,
+            self.core.machine().ram.w(0x406ee4),
+            self.core.machine().ram.w(0x406ee2),
+            self.practice,
+            self.settings.run_ahead,
+            self.settings.fix_ghost_names,
+            self.settings.skip_intro,
+        );
         write_crash(
             &self.crash_directory,
             &self.crash_inputs,
             &self.boot_eeprom,
-            error,
+            &error,
         )
     }
 

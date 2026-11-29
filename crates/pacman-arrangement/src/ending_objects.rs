@@ -2,6 +2,7 @@
 use crate::{Native, program::Program};
 use ncv2_core::system::{Machine, tasks};
 pub const HANDLERS: &[Native] = &[
+    Native::new(0xb9416, retire),
     Native::new(0xb76c6, counter_object),
     Native::new(0xb77da, counter_departure),
     Native::new(0xb89bc, stream_flight),

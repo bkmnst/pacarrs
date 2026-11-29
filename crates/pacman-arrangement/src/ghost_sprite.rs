@@ -180,7 +180,14 @@ pub fn update(m: &mut Machine, p: &Program, t: u32) {
 pub fn display(m: &mut Machine, p: &Program, t: u32) {
     let kind = m.ram.w(t + GHOST_KIND);
     let state = m.ram.b(t + STATE);
-    let table = match p.l(0x8ba38 + u32::from(kind & 60)) {
+    let family = p.l(0x8ba38 + u32::from(kind & 60));
+    // The direct entry bypasses family selection while a turn is in flight.
+    // That path never reads A4 (the usual sprite-table pointer).
+    if family == 0x8bb38 && m.ram.b(t + TURN) != 0 && state != 2 {
+        animate(m, p, t, None);
+        return;
+    }
+    let table = match family {
         0x8ba78 => 0x8e62a,
         0x8ba80 => {
             m.ram.set_b(UNKNOWN_406F4A, state);
@@ -229,16 +236,19 @@ pub fn display(m: &mut Machine, p: &Program, t: u32) {
                 0x8e6d2
             }
         }
-        other => panic!("unsupported ghost family {other:x}"),
+        other => panic!(
+            "unsupported ghost family {other:x} (kind={kind}, state={state}, turn={})",
+            m.ram.b(t + TURN)
+        ),
     };
-    animate(m, p, t, table);
+    animate(m, p, t, Some(table));
 }
 /// Routines 0x8ba8c/0x8be78: read a configuration byte from ROM or RAM.
 pub(crate) fn read_byte(m: &Machine, p: &Program, a: u32) -> u8 {
     if a < 0x100000 { p.b(a) } else { m.ram.b(a) }
 }
 /// Routine 0x8bb38: rotate or walk within the selected sprite family.
-fn animate(m: &mut Machine, p: &Program, t: u32, table: u32) {
+fn animate(m: &mut Machine, p: &Program, t: u32, table: Option<u32>) {
     let r = &mut m.ram;
     let turning = r.b(t + TURN);
     // 0x8bb38 writes only the byte; EXT.W at 0x8bc7a is frame-gated.
@@ -281,6 +291,7 @@ fn animate(m: &mut Machine, p: &Program, t: u32, table: u32) {
                 m.residue.d[1] = 0;
             }
             m.residue.d[5] = (m.residue.d[5] & 0xffffff00) | u32::from(state);
+            let table = table.expect("walking ghost requires a sprite table");
             let offset = p.w(table + u32::from(state) * 8 + u32::from(direction) * 2);
             let frames = table.wrapping_add_signed(i32::from(offset as i16));
             let old = r.b(t + FRAME_DELAY);

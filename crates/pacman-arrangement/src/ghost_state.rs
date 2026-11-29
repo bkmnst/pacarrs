@@ -75,6 +75,7 @@ const PAUSE_TIMER: u32 = 122;
 // partial word operations preserve its high word but never consume it.
 // Entry 0x89890's effect preserves these inputs; 0x8989e falls into 0x898cc.
 pub const HANDLERS: &[Native] = &[
+    Native::new(0x89858, crate::ghost_sprite::depart),
     Native {
         inherited: ncv2_core::system::Residue {
             d: [0, 0xff, 0, 0, u32::MAX, u32::MAX, 0, 0],

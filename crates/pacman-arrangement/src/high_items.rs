@@ -3,13 +3,16 @@ use crate::{Native, program::Program};
 use ncv2_core::system::{Halt, Machine, Residue, tasks};
 /// The object list can be empty; the original then uses inherited coordinates
 /// and the inherited collision countdown instead of loading task locals.
-pub const HANDLERS: &[Native] = &[Native {
-    inherited: Residue {
-        d: [0, 0, 0, 0xffff, 0xffff, 0xffff, 0, 0],
-        ..Residue::NONE
+pub const HANDLERS: &[Native] = &[
+    Native::new(0xb2e6a, freeze_effect),
+    Native {
+        inherited: Residue {
+            d: [0, 0, 0, 0xffff, 0xffff, 0xffff, 0, 0],
+            ..Residue::NONE
+        },
+        ..Native::new(0xb1e84, pickup)
     },
-    ..Native::new(0xb1e84, pickup)
-}];
+];
 /// Object coordinates, collision countdown, lifetime and effect selector.
 const Y: u32 = 32;
 const X: u32 = 36;
@@ -433,4 +436,99 @@ fn extra_life(m: &mut Machine, p: &Program, t: u32, player: u32) -> bool {
         m.ram.set_b(c + 78, 40);
     }
     true
+}
+
+/// Global freeze-effect lifetime, in frames (0xb2e6a).
+const FREEZE_TIMER: u32 = 0x406f94;
+/// Routine 0xb2e6a: orbit the collected item, blink, then restore ghost art
+/// and the palette when the freeze expires. +74 is the bob cursor, +76 angle.
+pub fn freeze_effect(m: &mut Machine, p: &Program, t: u32) {
+    let previous = m.ram.w(FREEZE_TIMER);
+    let remaining = previous.wrapping_sub(1);
+    m.ram.set_w(FREEZE_TIMER, remaining);
+    // SUBQ's signed BLE includes overflow, hence test the original value.
+    if (previous as i16) <= 1 {
+        m.ram.set_w(FREEZE_TIMER, 0);
+        let channels = ncv2_core::sound::SoundChannels::from_table(std::array::from_fn(|i| {
+            p.b(0x1481e + i as u32)
+        }));
+        ncv2_core::sound::stop(&mut m.ram, &channels, 334);
+        let config = m.ram.l(0x406b62);
+        let group = read(m, p, config + 6) as i8 as i16 as u16;
+        word(m, 2, group);
+        m.ram.set_b(
+            0x406b00u32.wrapping_add_signed(i32::from(group as i16)),
+            128,
+        );
+        m.ram
+            .set_b(0x406b10u32.wrapping_add_signed(i32::from(group as i16)), 0);
+        m.residue.d[2] = u32::from(group) * 48;
+        let offset = i32::from(m.residue.d[2] as u16 as i16);
+        for i in 0..48 {
+            let value = p.b(0x8d1c + i);
+            for base in [0x406b66u32, 0x406800] {
+                m.ram.set_b(base.wrapping_add_signed(offset) + i, value);
+            }
+        }
+        let mut ghost = m.ram.l(0x406e88);
+        while ghost != 0 {
+            if m.ram.b(ghost + 54) != 2 {
+                let kind = u32::from(m.ram.w(ghost + 20)) * 2;
+                for (field, table) in [(46, 0xb3018), (44, 0xb301a), (40, 0xb301c), (42, 0xb301e)] {
+                    m.ram.set_w(ghost + field, p.w(table + kind));
+                }
+                let index = p.w(0xb300e + ((kind >> 2) & 14));
+                m.ram
+                    .set_b(ghost + 51, read(m, p, config + u32::from(index)));
+            } else if m.ram.w(ghost + 44) == 0 {
+                m.ram.set_w(ghost + 40, 4);
+                m.ram.set_w(ghost + 42, 8);
+            }
+            ghost = m.ram.l(ghost + 116);
+        }
+        tasks::kill(&mut m.ram, t).unwrap();
+        return;
+    }
+    let cursor = m.ram.w(t + 74).wrapping_add(1) & 31;
+    m.ram.set_w(t + 74, cursor);
+    m.ram
+        .set_w(t + 42, u16::from(p.b(0xb2e4a + u32::from(cursor))));
+    let angle = m.ram.w(t + 76).wrapping_add(1092);
+    m.ram.set_w(t + 76, angle);
+    let (sin, cos) = ncv2_core::system::angles::direction(p.bytes(0, 0x100000), angle);
+    m.residue.d[1] = ((i32::from(sin as i16) * 16) as u32).rotate_left(16);
+    m.residue.d[2] = ((i32::from(cos as i16) * 8) as u32).rotate_left(16);
+    word(m, 1, (m.residue.d[1] as u16).wrapping_add(16));
+    let dx = m.residue.d[2] as u16;
+    m.ram.set_w(t + 40, m.residue.d[1] as u16);
+    m.ram
+        .set_w(t + 42, m.ram.w(t + 42).wrapping_add(dx).wrapping_sub(4));
+    let parent = m.ram.l(t + 12);
+    m.ram.set_w(t + 48, m.ram.w(parent + 48));
+    let depth = m.ram.b(t + 48);
+    m.ram.set_b(
+        t + 48,
+        if (dx as i16) > 0 {
+            depth.wrapping_add(2)
+        } else {
+            depth.wrapping_sub(2)
+        },
+    );
+    for field in [Y, X] {
+        m.ram.set_w(t + field, m.ram.w(parent + field));
+    }
+    m.ram
+        .set_w(t + 42, m.ram.w(t + 42).wrapping_add(m.ram.w(parent + 42)));
+    if remaining <= 90 {
+        if remaining == 90 {
+            m.residue.d[1] = 0;
+            ncv2_core::sound::set_parameter(&mut m.ram, 68, 0);
+        }
+        m.ram.set_w(t + 52, !m.ram.w(t + 52));
+        if remaining & 15 == 0 {
+            let address =
+                0x406b00u32.wrapping_add_signed(i32::from(m.ram.w(t + 50).wrapping_sub(1) as i16));
+            m.ram.set_b(address, m.ram.b(address) ^ 64);
+        }
+    }
 }

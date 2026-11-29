@@ -22,6 +22,7 @@ const DEST: u32 = 124;
 /// Current ghost chain.
 const GHOSTS: u32 = 0x406e88;
 pub const HANDLERS: &[Native] = &[
+    Native::new(0x93f4a, wait_begin),
     Native::new(0x94ebe, wait_rejoin),
     Native {
         inherited: Residue {
@@ -70,6 +71,11 @@ pub fn begin(m: &mut Machine, p: &Program, t: u32) {
     }
     m.residue.d[1] = significant as u32;
     m.ram.set_l(t + HANDLER, 0x93f4a);
+    wait_begin(m, p, t);
+}
+/// Routine 0x93f4a: wait for mirror/transition effects, then enter continue.
+pub fn wait_begin(m: &mut Machine, p: &Program, t: u32) {
+    let player = m.ram.b(t + PLAYER);
     if m.ram.w(0x406fc6) != 0 || m.ram.w(0x406ff8) != 0 {
         return;
     }

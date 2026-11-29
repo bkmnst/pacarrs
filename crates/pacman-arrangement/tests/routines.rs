@@ -7976,3 +7976,170 @@ fn ending_controller_branches_match_original() {
         }
     }
 }
+
+/// The selector has direct 0x8bb38 slots as well as family constructors.
+/// A turning ghost does not use the inherited sprite-table register A4.
+#[test]
+fn ghost_direct_selector_turn_matches_original() {
+    use ncv2_core::system::tasks;
+    let Some(roms) = roms() else { return };
+    let p = Program::new(&roms).unwrap();
+    let mut rng = Rng(0x8bb38);
+    let mut oracle = OracleTasks::new(&roms);
+    let mut covered = std::collections::BTreeSet::new();
+    let mut board = ncv2_oracle::Board::new(&roms.maincpu);
+    board.trace_pcs = true;
+    for kind in [20, 24, 28, 48, 52, 56, 60] {
+        for (state, turning, clock, sprite, target, minimum) in [
+            (0, 1, 0, 0x006b, 0, 0),
+            (1, 1, 1, 0x006b, 0, 0),
+            (3, 255, 1, 0x0060, 11, 2),
+            (4, 1, 1, 0x0063, 4, 0),
+        ] {
+            let mut m = random_machine(&mut rng, 0);
+            tasks::init(&mut m.ram);
+            tasks::spawn(&mut m.ram, tasks::BLOCKS, 2).unwrap(); // Live successor for original unlink.
+            let parent = tasks::spawn(&mut m.ram, tasks::BLOCKS, 2).unwrap();
+            let t = tasks::spawn(&mut m.ram, parent, 3).unwrap();
+            for slot in [0x406e78, 0x406e7c, 0x406e80, 0x406e84, 0x406e88, 0x406e8c] {
+                m.ram.set_l(slot, 0);
+            }
+            m.ram.set_w(0x406ee2, 20);
+            m.ram.set_w(0x406fde, 0);
+            m.ram.set_w(0x406fe0, 0);
+            m.ram.set_w(0x406f94, 0);
+            m.ram.set_b(0x406e67, clock);
+            m.ram.set_w(t + 20, kind);
+            m.ram.set_b(t + 54, state);
+            m.ram.set_b(t + 101, turning);
+            m.ram.set_b(t + 24, target);
+            m.ram.set_b(t + 25, minimum);
+            m.ram.set_w(t + 46, sprite);
+            m.ram.set_w(t + 32, 120);
+            m.ram.set_w(t + 36, (-80i16) as u16);
+            m.residue.d = std::array::from_fn(|_| rng.bits() as u32);
+            m.residue.a[4] = 0xdeadbeef; // Must not be dereferenced on this path.
+            oracle.registers.d = m.residue.d;
+            oracle.registers.a[4] = m.residue.a[4];
+            let mut expected = m.clone();
+            let registers = oracle.handler_registers(&m, 0x8ba1a, t);
+            board.ram.copy_from_slice(m.ram.image());
+            board.vdp = m.vdp.clone();
+            board.eeprom.copy_from_slice(&m.eeprom[..]);
+            board.call(0x8ba1a, registers).unwrap();
+            covered.extend(board.visited.drain(..));
+            oracle.run_handler(&mut expected, 0x8ba1a, t);
+            pacman_arrangement::ghost_sprite::update(&mut m, &p, t);
+            let diffs = machine_differences(&m, &expected, 16);
+            assert!(diffs.is_empty(), "kind {kind}, state {state}: {diffs:?}");
+            assert_eq!(m.residue.d[3], oracle.registers.d[3]);
+            assert_eq!(m.residue.d[4], oracle.registers.d[4]);
+            assert_eq!(m.residue.d[5], oracle.registers.d[5]);
+        }
+    }
+    for pc in [0x8bb38, 0x8bc6e, 0x8bc92, 0x8bca4, 0x8bcb0] {
+        assert!(covered.contains(&pc), "missing {pc:x}");
+    }
+}
+
+#[test]
+fn freeze_item_orbit_and_expiry_match_original() {
+    use ncv2_core::system::tasks;
+    let Some(roms) = roms() else { return };
+    let p = Program::new(&roms).unwrap();
+    let mut rng = Rng(0xb2e6a);
+    let mut oracle = OracleTasks::new(&roms);
+    let mut board = ncv2_oracle::Board::new(&roms.maincpu);
+    board.trace_pcs = true;
+    let mut covered = std::collections::BTreeSet::new();
+    for timer in [480, 92, 91, 90, 89, 17, 16, 15, 2, 1, 0, 0x8000, 0xffff] {
+        for phase in [0, 0x4000, 0x8000, 0xc000, 0xffff] {
+            let mut m = random_machine(&mut rng, 0);
+            tasks::init(&mut m.ram);
+            tasks::spawn(&mut m.ram, tasks::BLOCKS, 2).unwrap(); // Live successor for original unlink.
+            let parent = tasks::spawn(&mut m.ram, tasks::BLOCKS, 3).unwrap();
+            let t = tasks::spawn(&mut m.ram, parent, 3).unwrap();
+            let ghosts: Vec<_> = (0..5)
+                .map(|_| tasks::spawn(&mut m.ram, tasks::BLOCKS, 3).unwrap())
+                .collect();
+            m.ram.set_w(FREEZE_TIMER_FOR_TEST, timer);
+            m.ram.set_l(t + 28, 0xb2e6a);
+            m.ram.set_w(t + 74, rng.below(32) as u16);
+            m.ram.set_w(t + 76, phase);
+            m.ram.set_w(t + 50, 5);
+            m.ram.set_l(0x406b62, 0x408200);
+            for offset in 0..16 {
+                m.ram.set_b(0x408200 + offset, rng.below(16) as u8);
+            }
+            m.ram
+                .set_l(0x406e88, if phase == 0xffff { 0 } else { ghosts[0] });
+            for (i, &ghost) in ghosts.iter().enumerate() {
+                m.ram
+                    .set_l(ghost + 116, ghosts.get(i + 1).copied().unwrap_or(0));
+                m.ram.set_w(ghost + 20, [0, 16, 32, 36, 44][i]);
+                m.ram.set_b(ghost + 54, [0, 1, 2, 2, 3][i]);
+                m.ram.set_w(ghost + 44, if i == 2 { 0 } else { 2 });
+            }
+            m.residue.d = std::array::from_fn(|_| rng.bits() as u32);
+            oracle.registers.d = m.residue.d;
+            let mut expected = m.clone();
+            board.ram.copy_from_slice(m.ram.image());
+            board.vdp = m.vdp.clone();
+            board.eeprom.copy_from_slice(&m.eeprom[..]);
+            let registers = oracle.handler_registers(&m, 0xb2e6a, t);
+            let outcome = board.call(0xb2e6a, registers).unwrap();
+            assert!(outcome.faults.is_empty());
+            covered.extend(board.visited.drain(..));
+            oracle.run_handler(&mut expected, 0xb2e6a, t);
+            pacman_arrangement::high_items::freeze_effect(&mut m, &p, t);
+            let diffs = machine_differences(&m, &expected, 16);
+            assert!(
+                diffs.is_empty(),
+                "timer {timer:x}, angle {phase:x}: {diffs:?}"
+            );
+            for reg in [1, 3, 4, 5, 7] {
+                assert_eq!(
+                    m.residue.d[reg], oracle.registers.d[reg],
+                    "D{reg}, timer {timer:x}, angle {phase:x}"
+                );
+            }
+        }
+    }
+    if let Some(path) = std::env::var_os("NCV2_FREEZE_COVERAGE") {
+        std::fs::write(
+            path,
+            covered
+                .iter()
+                .map(|pc| format!("{pc:x}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+    }
+}
+const FREEZE_TIMER_FOR_TEST: u32 = 0x406f94;
+
+#[test]
+fn release_continuation_entries_match_original() {
+    use ncv2_core::system::{PartialTasks, tasks};
+    let Some(roms) = roms() else { return };
+    let mut rng = Rng(0x8985893f4a);
+    let mut game = pacman_arrangement::Game::new(&roms).unwrap();
+    for entry in [0x89858, 0x9f1f2, 0xb9416, 0x93f4a] {
+        for case in 0..16 {
+            let mut m = random_machine(&mut rng, 0);
+            tasks::init(&mut m.ram);
+            tasks::spawn(&mut m.ram, tasks::BLOCKS, 2).unwrap(); // Live successor for original unlink.
+            let parent = tasks::spawn(&mut m.ram, tasks::BLOCKS, 2).unwrap();
+            let t = tasks::spawn(&mut m.ram, parent, 3).unwrap();
+            m.ram.set_l(t + 28, entry);
+            m.ram.set_w(t + 36, (-300 - case * 8i16) as u16);
+            m.ram.set_w(t + 58, 256);
+            if entry == 0x93f4a {
+                m.ram.set_w(0x406fc6, 1);
+                m.ram.set_w(0x406ff8, 1);
+            }
+            let diffs = compare_round(&roms, &m, entry, t, |m| assert!(game.try_run(m, entry, t)));
+            assert!(diffs.is_empty(), "entry {entry:x} case {case}: {diffs:?}");
+        }
+    }
+}

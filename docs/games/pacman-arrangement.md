@@ -201,6 +201,17 @@ only the low byte of D1, and `0x94fc6` also preserves the upper bytes.
 
 ## Quirks
 
+- The ghost-family selector at `0x8ba38` contains direct `0x8bb38` entries
+  in addition to sprite-family constructors. During a turn (`+101 != 0`,
+  `+54 != 2`) these go directly to rotation without reading a sprite table.
+  Oracle tests cover both frame parities, frame wrap, minimum-frame wrap,
+  and clearing the turn flags on the target frame.
+
+- Freeze-item follower `0xb2e6a` adjusts the byte at `+48`, after copying
+  the parent's priority word, by two. A word adjustment changes the wrong
+  byte. On expiry it resets palette buffers from the ROM and restores
+  ghost art, keeping returning-eyes offsets separate from ordinary ghosts.
+
 - Timed effect `0xb2908` masks D0 to 63 before its later mask to 127.
   Both sound requests therefore use the same 64-count cadence, rather
   than independent 64- and 128-count cadences.
