@@ -143,7 +143,6 @@ pub enum MenuPage {
     Video,
     Audio,
     ArcadeDips,
-    Jukebox,
     Enhancements,
     Practice,
 }
@@ -154,8 +153,6 @@ pub enum OsdAction {
     Quit,
     SettingChanged { setting: Setting, value: u16 },
     EepromChanged(EepromChange),
-    PlayTrack(u16),
-    StopSounds,
     SelectStage(u16),
 }
 
@@ -198,8 +195,6 @@ pub struct OsdMenu {
     repeats: [Repeat; 6],
     dips: DipOptions,
     dip_values: Vec<u16>,
-    track: u16,
-    track_count: u16,
     open: bool,
 }
 impl Default for OsdMenu {
@@ -217,8 +212,6 @@ impl OsdMenu {
             repeats: std::array::from_fn(|_| Repeat::default()),
             dips: DipOptions::default(),
             dip_values: Vec::new(),
-            track: 0,
-            track_count: 0,
             open: false,
         }
     }
@@ -232,12 +225,6 @@ impl OsdMenu {
         if self.page == MenuPage::Video {
             self.selected = self.selected.min(self.video_settings.len() - 1);
         }
-    }
-    /// Set the playable sound IDs supplied by the host as a contiguous range
-    /// 0..count. Zero disables playback; no unverified track catalog is baked in.
-    pub fn set_track_count(&mut self, count: u16) {
-        self.track_count = count;
-        self.track = self.track.min(count.saturating_sub(1));
     }
     pub fn set_dips(&mut self, options: DipOptions, image: &[u8; 0x800]) {
         self.dip_values = options
@@ -282,9 +269,8 @@ impl OsdMenu {
         match self.page {
             MenuPage::Main => 8,
             MenuPage::Video => self.video_settings.len(),
-            MenuPage::Audio => 4,
+            MenuPage::Audio => 3,
             MenuPage::ArcadeDips => self.dips.0.len().max(1),
-            MenuPage::Jukebox => 2,
             MenuPage::Enhancements => 3,
             MenuPage::Practice => 7,
         }
@@ -307,10 +293,6 @@ impl OsdMenu {
                 MenuPage::Practice => {
                     self.enter(MenuPage::Main);
                     self.selected = 6;
-                }
-                MenuPage::Jukebox => {
-                    self.enter(MenuPage::Audio);
-                    self.selected = 3;
                 }
                 _ => {
                     let selected = match self.page {
@@ -354,12 +336,6 @@ impl OsdMenu {
             }
             return Vec::new();
         }
-        if self.page == MenuPage::Audio && self.selected == 3 {
-            if confirm {
-                self.enter(MenuPage::Jukebox);
-            }
-            return Vec::new();
-        }
         if self.page == MenuPage::Practice {
             if confirm {
                 self.open = false;
@@ -368,29 +344,6 @@ impl OsdMenu {
                 } else {
                     [1, 3, 7, 11, 15, 19][self.selected]
                 })];
-            }
-            return Vec::new();
-        }
-        if self.page == MenuPage::Jukebox {
-            if self.selected == 1 {
-                return if confirm {
-                    vec![OsdAction::StopSounds]
-                } else {
-                    Vec::new()
-                };
-            }
-            if self.track_count > 0 {
-                if left {
-                    self.track = (u32::from(self.track) + u32::from(self.track_count) - 1)
-                        .rem_euclid(u32::from(self.track_count))
-                        as u16;
-                }
-                if right {
-                    self.track = ((u32::from(self.track) + 1) % u32::from(self.track_count)) as u16;
-                }
-                if confirm {
-                    return vec![OsdAction::PlayTrack(self.track)];
-                }
             }
             return Vec::new();
         }
@@ -461,7 +414,6 @@ impl OsdMenu {
             MenuPage::Video => "VIDEO",
             MenuPage::Audio => "AUDIO",
             MenuPage::ArcadeDips => "ARCADE DIPS",
-            MenuPage::Jukebox => "JUKEBOX",
             MenuPage::Enhancements => "ENHANCEMENTS",
             MenuPage::Practice => "PRACTICE - SELECT STAGE",
         };
@@ -487,20 +439,16 @@ impl OsdMenu {
                 ][i]
                     .into(),
                 MenuPage::Video | MenuPage::Audio => {
-                    if self.page == MenuPage::Audio && i == 3 {
-                        "JUKEBOX".into()
+                    let setting = if self.page == MenuPage::Audio {
+                        Setting::ALL[i + 7]
                     } else {
-                        let setting = if self.page == MenuPage::Audio {
-                            Setting::ALL[i + 7]
-                        } else {
-                            self.video_settings[i]
-                        };
-                        format!(
-                            "{}: {}",
-                            setting.name(),
-                            setting.label(self.settings.get(setting))
-                        )
-                    }
+                        self.video_settings[i]
+                    };
+                    format!(
+                        "{}: {}",
+                        setting.name(),
+                        setting.label(self.settings.get(setting))
+                    )
                 }
                 MenuPage::ArcadeDips => self.dips.0.get(i).map_or_else(
                     || "ROM REQUIRED".into(),
@@ -519,15 +467,6 @@ impl OsdMenu {
                         "ROBOT GHOST".into()
                     } else {
                         format!("WORLD {i}")
-                    }
-                }
-                MenuPage::Jukebox => {
-                    if i == 1 {
-                        "STOP".into()
-                    } else if self.track_count == 0 {
-                        "NO TRACKS".into()
-                    } else {
-                        format!("TRACK {:03}  CONFIRM TO PLAY", self.track)
                     }
                 }
             };

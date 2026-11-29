@@ -200,7 +200,6 @@ impl Session {
                         values.set(setting, value);
                     }
                     let mut menu = ncv2_osd::OsdMenu::new(values);
-                    menu.set_track_count(677);
                     if let Ok(dips) = ncv2_osd::DipOptions::pacman_arrangement(self.roms) {
                         menu.set_dips(dips, self.session.core.eeprom());
                     }

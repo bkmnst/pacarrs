@@ -104,7 +104,7 @@ and platform notes.
 
 ## Optional enhancements
 
-The pause menu offers video, audio, jukebox and arcade DIP options. Changes
+The pause menu offers video, audio and arcade DIP options. Changes
 are saved immediately. DIP changes reboot the board. Guide or Back+Start also
 opens the menu.
 

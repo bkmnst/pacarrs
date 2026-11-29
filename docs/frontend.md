@@ -196,8 +196,10 @@ A menu holding a `ncv2_audio::realtime::RealtimeControl` can call
 while playing. The chip slews the frequency step over 5 ms without restarting
 voices or the device stream.
 
-For a sound test, pause gameplay, then call `play_sound_code(code)` with a raw
-H8 sequence ID or a game START code, for example `0x10a` or `0x410a`.
+The sound-test API remains available for development, but the shipped pause
+menu does not expose it: sequence IDs cover the whole collection and have no
+Pac-Man-only catalog yet. A development host can pause gameplay, then call
+`play_sound_code(code)` with a raw H8 sequence ID or a game START code, for example `0x10a` or `0x410a`.
 Selections use service-test slot zero; a new selection fades out and resets all
 previous sequences before starting. `stop_all_sounds()` fades and resets all
 voices. Mute and master volume still apply. Audition mailbox feedback is kept
@@ -206,12 +208,11 @@ out of the game's shared RAM.
 Call `end_jukebox()` when leaving the sound test. `set_paused(false)` also ends
 it automatically. Exit performs a clean sound reset; old game music is not
 restarted automatically, and new game commands work normally after the reset.
-The host must run callbacks while `is_jukebox()` is true; the SDL3 host resumes
-its paused device for this purpose. Callback code never waits for the control
-mutex. Multiple selections before the callback receives them select the last
+A development host must run callbacks while `is_jukebox()` is true. Callback
+code never waits for the control mutex. Multiple selections before the callback receives them select the last
 code.
 
-The pause menu includes VIDEO, AUDIO/JUKEBOX, ARCADE DIPS, ENHANCEMENTS and
+The pause menu includes VIDEO, AUDIO, ARCADE DIPS, ENHANCEMENTS and
 PRACTICE. Free Play, Run-Ahead and `fix_ghost_names` default to ON in the live
 frontend. `skip_intro` defaults to OFF. Explicit preferences in existing
 settings files remain unchanged. Headless and oracle dispatchers never apply

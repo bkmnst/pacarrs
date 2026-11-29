@@ -12,7 +12,6 @@ fn pause_frame(roms: &RomSet, eeprom: &mut [u8; 0x800], pixels: &mut [u32]) {
     let font = RomFont::new(roms); // cache across frames
     let mut menu = OsdMenu::default(); // likewise retain menu state
     menu.set_dips(DipOptions::pacman_arrangement(roms).unwrap(), eeprom);
-    menu.set_track_count(677); // host supplies its supported sound-ID range
     menu.open(MenuInputs::default()); // pass actual held state to suppress opener
     for action in menu.update(MenuInputs::default(), std::time::Duration::from_millis(16)) {
         match action {

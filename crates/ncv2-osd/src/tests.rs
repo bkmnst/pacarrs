@@ -57,7 +57,7 @@ fn navigation_edges_repeat_back_and_opening_key() {
 }
 
 #[test]
-fn every_video_audio_setting_and_jukebox() {
+fn every_video_audio_setting() {
     let mut menu = OsdMenu::default();
     for (index, setting) in Setting::ALL.iter().take(6).copied().enumerate() {
         page(&mut menu, 2, MenuPage::Video);
@@ -125,17 +125,19 @@ fn every_video_audio_setting_and_jukebox() {
             value: 1
         }]
     );
+    // AUDIO wraps directly from pitch to volume; no sound test is exposed.
     press(&mut menu, "ArrowDown");
-    press(&mut menu, "Enter");
-    assert_eq!(menu.page(), MenuPage::Jukebox);
-    assert!(press(&mut menu, "Enter").is_empty());
-    menu.set_track_count(677);
-    press(&mut menu, "ArrowLeft");
-    assert_eq!(press(&mut menu, "Enter"), vec![OsdAction::PlayTrack(676)]);
-    press(&mut menu, "ArrowRight");
-    assert_eq!(press(&mut menu, "Enter"), vec![OsdAction::PlayTrack(0)]);
-    press(&mut menu, "Escape");
     assert_eq!(menu.page(), MenuPage::Audio);
+    assert_eq!(menu.selected(), 0);
+    assert_eq!(
+        press(&mut menu, "ArrowRight"),
+        vec![OsdAction::SettingChanged {
+            setting: Setting::Volume,
+            value: 5
+        }]
+    );
+    press(&mut menu, "Escape");
+    assert_eq!(menu.page(), MenuPage::Main);
     assert_eq!(menu.selected(), 3);
 }
 

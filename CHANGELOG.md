@@ -3,7 +3,7 @@
 ## [0.2.0] - 2026-11-29
 
 - Make SDL3 the default frontend with a ROM-font pause menu, live settings,
-  jukebox, validated arcade DIP controls and immediate replacement toasts.
+  validated arcade DIP controls and immediate replacement toasts.
 - Resolve keyboard and gamepad controls through configurable P1/P2 bindings;
   Q remains available to player two.
 - Add native 7:9 and optional arcade 3:4 presentation, proportional

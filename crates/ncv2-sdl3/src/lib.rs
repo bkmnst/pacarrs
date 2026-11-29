@@ -12,7 +12,7 @@ use anyhow::{Result, anyhow, ensure};
 use ncv2_audio::playback::{AudioBuffer, Playback};
 use ncv2_audio::realtime::RealtimeEngine;
 use ncv2_input::CabinetInputs;
-use ncv2_osd::{MenuInputs, MenuPage, OsdAction, OsdMenu, RomFont, Setting, Surface, ToastQueue};
+use ncv2_osd::{MenuInputs, OsdAction, OsdMenu, RomFont, Setting, Surface, ToastQueue};
 use sdl3::{
     audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream},
     event::Event,
@@ -597,7 +597,6 @@ pub fn run(
         last_ui = ui_now;
         let had_toast = !toasts.is_empty();
         toasts.update(elapsed);
-        let previous_page = menu.page();
         for action in menu.update(held, elapsed) {
             match action {
                 OsdAction::Quit => break 'running,
@@ -659,16 +658,6 @@ pub fn run(
                 OsdAction::Restart => {
                     toasts.push("RESTARTED", std::time::Duration::from_millis(900))
                 }
-                OsdAction::PlayTrack(code) => {
-                    if let Some(control) = &realtime {
-                        control.play_sound_code(code);
-                    }
-                }
-                OsdAction::StopSounds => {
-                    if let Some(control) = &realtime {
-                        control.stop_all_sounds();
-                    }
-                }
                 _ => {}
             }
             game.osd_action(&action)?;
@@ -694,12 +683,6 @@ pub fn run(
                 }
                 // Keep the last complete frame until the restarted game is ready.
             }
-        }
-        if previous_page == MenuPage::Jukebox
-            && menu.page() != MenuPage::Jukebox
-            && let Some(control) = &realtime
-        {
-            control.end_jukebox();
         }
         if paused != menu.is_open() {
             paused = menu.is_open();
@@ -731,19 +714,7 @@ pub fn run(
             playback.set_master_volume(f32::from(menu.settings.get(Setting::Volume)) / 100.0);
             playback.set_muted(menu.settings.get(Setting::Mute) != 0);
         }
-        // A sound-test command can arrive after the normal pause fade stopped
-        // the device. Run callbacks until playback or its reset has completed.
-        if device_paused
-            && realtime
-                .as_ref()
-                .is_some_and(|control| menu.page() == MenuPage::Jukebox || !control.is_silent())
-            && let Some(stream) = &stream
-        {
-            stream.resume()?;
-            device_paused = false;
-        }
         if paused
-            && menu.page() != MenuPage::Jukebox
             && !device_paused
             && realtime.as_ref().is_some_and(|control| control.is_silent())
             && let Some(stream) = &stream
