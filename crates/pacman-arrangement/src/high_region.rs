@@ -11,6 +11,7 @@ pub const HANDLERS: &[Native] = &[
         },
         ..Native::new(0xaf5ee, collide)
     },
+    Native::new(0xaf6d8, retire),
     Native::new(0xaf576, animation_start),
     Native::new(0xaf58a, animation_wait),
     Native::new(0xaf900, collision_effect),
@@ -61,11 +62,7 @@ pub fn collide(m: &mut Machine, p: &Program, t: u32) {
         8 => return,
         12 => {
             m.ram.set_l(t + 28, 0xaf6d8);
-            let x = m.ram.w(t + X).wrapping_sub(5);
-            m.ram.set_w(t + X, x);
-            if x as i16 <= -310 {
-                tasks::kill(&mut m.ram, t).unwrap();
-            }
+            retire(m, p, t);
             return;
         }
         _ => {}
@@ -998,6 +995,15 @@ pub fn ending_fade(m: &mut Machine, p: &Program, t: u32) {
     if next & 32768 != 0 {
         m.ram.set_w(0x408078, 22883);
         tasks::kill_descendants(&mut m.ram, p.bytes(0, 0x100000), t).unwrap();
+        tasks::kill(&mut m.ram, t).unwrap();
+    }
+}
+
+/// Routine 0xaf6d8: move a retiring object offscreen, then unlink it.
+pub fn retire(m: &mut Machine, _: &Program, t: u32) {
+    let x = m.ram.w(t + X).wrapping_sub(5);
+    m.ram.set_w(t + X, x);
+    if x as i16 <= -310 {
         tasks::kill(&mut m.ram, t).unwrap();
     }
 }

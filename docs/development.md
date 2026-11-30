@@ -152,3 +152,72 @@ Boss practice is checked against original handlers and against the palette
 selected by progression from round 22. For a local screenshot (PPM format),
 set `NCV2_BOSS_SCREEN` when running `cargo test --release -p pacman-arrangement
 --test practice_boss boss_practice_palette`. This needs local ROMs.
+
+## Deterministic gameplay soak
+
+With local ROMs, exercise the real window-session step/reset/practice policies
+without opening a window or waiting for VSync:
+
+```sh
+NCV2_SOAK=1 NCV2_SOAK_OUT=/tmp/pacarrs-soak \
+cargo test --release -p pacman-arrangement --bin pacman-arrangement \
+frontend::soak::recorded_gameplay_soak -- --exact --nocapture
+```
+
+The default matrix has 256 deterministic cases of 12,000 board frames each:
+normal starts, all six worlds and Robot Ghost, one/two players, four input
+strategies, validated difficulty/life/bonus DIPs, both pitch settings and
+synchronous/realtime audio. Agents read the maze and player positions but
+change gameplay only through cabinet inputs. Cases also toggle Run-Ahead and
+invoke the host's Restart/Stage Select path. Practice must preserve the saved
+EEPROM image. The test reports active player frames, visited cells/rounds,
+death-handler calls, phase changes and executed handler addresses so an idle
+attract-mode loop cannot pass as gameplay coverage.
+
+`NCV2_SOAK_FRAMES`, `NCV2_SOAK_CASES` and `NCV2_SOAK_CASE` select duration,
+matrix size or one case. `NCV2_SOAK_ALL_ROUNDS=1` expands the initial-stage
+axis to all 23 rounds using the practice setup adapter, including rounds that
+the pause menu does not expose. Its full four-strategy matrix has 736 cases;
+`NCV2_SOAK_CASES=184` covers every round with both player counts, both initial
+Run-Ahead settings and both audio paths using the random strategy.
+Set `NCV2_SOAK_RESET_EVERY=0` for uninterrupted
+sessions (default: reset every 6,000 frames). Rendering normally samples every
+sixteenth committed frame, including a speculative frame while Run-Ahead is
+on; set `NCV2_SOAK_RENDER_EVERY=1` to render every frame. Audio advances every
+committed frame regardless of render sampling. `NCV2_SOAK_SHARDS=4` with
+`NCV2_SOAK_SHARD=0` through `3` splits cases across four processes; each writes
+its own summary under the same output directory.
+
+Failures save `crash.inputs`, initial `crash.inputs.eeprom`, `case.txt`,
+`actions.txt` and `failure.txt` in a case directory. The action journal records
+host resets, selected stages and Run-Ahead changes; replay uses that journal,
+not the current scheduling code:
+
+```sh
+NCV2_SOAK=1 NCV2_SOAK_REPLAY=/tmp/pacarrs-soak/case-0042 \
+cargo test --release -p pacman-arrangement --bin pacman-arrangement \
+frontend::soak::recorded_gameplay_soak -- --exact --nocapture
+```
+
+For a private pre-handler state dump, set `NCV2_SOAK_PROBE=0x946fc` on the
+case/replay command. Dumps and recordings contain private runtime data; keep
+the output outside the repository and never commit it. The ordinary window
+crash recorder still records cabinet controls only.
+
+This complements the original-code differential tests; a soak passing does
+not prove every game state is reachable/tested or exercise physical SDL
+controllers, device audio callbacks or GPU drivers.
+
+For a long idle check, including both ROM demo scripts:
+
+```sh
+NCV2_ATTRACT_FRAMES=60000 cargo test --release -p pacman-arrangement \
+  --test attract_soak -- --nocapture
+```
+
+This runs four cases: standalone title/introduction cycling and the original
+collection's demo launch context, each with Run-Ahead off/on. The collection
+context sets its launch flag before Arrangement INIT; it is separate from the
+standalone host's normal launch. Each case advances the requested number of
+board frames and renders every sixteenth frame. The demo cases must execute
+all four demo handlers and both alternating ROM recordings.

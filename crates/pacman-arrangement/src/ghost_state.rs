@@ -125,6 +125,7 @@ pub const HANDLERS: &[Native] = &[
     Native::new(0x8e3e8, mirror_dissolve),
     Native::new(0x8defc, cycling_particle),
     Native::new(0x893f6, revival_slide),
+    Native::new(0x8940e, revival_begin),
     Native::new(0x89536, revival_animation),
     Native::new(0x8cac8, fading_particle),
     Native::new(0x8cb12, round_end),
@@ -2378,7 +2379,7 @@ pub fn revival_slide(m: &mut Machine, p: &Program, t: u32) {
 }
 
 /// Routine 0x8940e: reset motion state and enter revival animation (inferred).
-fn revival_begin(m: &mut Machine, p: &Program, t: u32) {
+pub fn revival_begin(m: &mut Machine, p: &Program, t: u32) {
     if m.ram.w(UNKNOWN_406F94) != 0 {
         revival_bob(m, p, t);
         return;

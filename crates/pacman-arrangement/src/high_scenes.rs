@@ -16,6 +16,10 @@ pub const HANDLERS: &[Native] = &[
     Native::new(0xb475a, wait_third),
     Native::new(0xb4780, header_total),
     Native::new(0xb495a, finish),
+    Native::new(0xb50a0, result_winner),
+    Native::new(0xb50be, result_draw),
+    Native::new(0xb50dc, result_loser),
+    Native::new(0xb50f8, crate::high_region::parked),
 ];
 fn word(m: &mut Machine, r: usize, v: u16) {
     m.residue.d[r] = (m.residue.d[r] & 0xffff0000) | u32::from(v);
@@ -626,5 +630,27 @@ fn number(m: &mut Machine, c: u32, code: u16, y: u16, visible: u16) {
         (50, 6),
     ] {
         m.ram.set_w(c + f, v);
+    }
+}
+
+/// Routine 0xb50a0: slide the winning result words into their final position.
+pub fn result_winner(m: &mut Machine, _: &Program, t: u32) {
+    result_arrive(m, t, 3, -272, 0x99948);
+}
+/// Routine 0xb50be: slide the tied result words into their final position.
+pub fn result_draw(m: &mut Machine, _: &Program, t: u32) {
+    result_arrive(m, t, 2, -288, 0x99948);
+}
+/// Routine 0xb50dc: slide the losing result words into place, then hold them.
+pub fn result_loser(m: &mut Machine, _: &Program, t: u32) {
+    result_arrive(m, t, 1, -272, 0xb50f8);
+}
+fn result_arrive(m: &mut Machine, t: u32, step: u16, target: i16, next: u32) {
+    const X: u32 = 36;
+    let x = m.ram.w(t + X).wrapping_add(step);
+    m.ram.set_w(t + X, x);
+    if x as i16 >= target {
+        m.ram.set_w(t + X, target as u16);
+        m.ram.set_l(t + 28, next);
     }
 }

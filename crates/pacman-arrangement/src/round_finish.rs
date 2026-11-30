@@ -15,7 +15,9 @@ const POSITION: u32 = 120;
 const PHASE: u32 = 0x406ee2;
 pub const HANDLERS: &[Native] = &[
     Native::new(0x9341e, advance),
+    Native::new(0x93538, finish),
     Native::new(0x9356c, wait),
+    Native::new(0x93592, resume),
     Native {
         inherited: Residue {
             d: [0, 0x80000000, 0, 0, 0, 0, 0, 0],
@@ -87,7 +89,7 @@ pub fn advance(m: &mut Machine, p: &Program, t: u32) {
     finish(m, p, t);
 }
 /// Routine 0x93538: wait for the shell's phase change and discard children.
-fn finish(m: &mut Machine, p: &Program, t: u32) {
+pub fn finish(m: &mut Machine, p: &Program, t: u32) {
     if m.ram.w(PHASE) != 65535 {
         return;
     }
@@ -106,6 +108,11 @@ pub fn wait(m: &mut Machine, p: &Program, t: u32) {
     m.ram.set_l(t + HANDLER, 0x93592);
     let parent = m.ram.l(t + PARENT);
     player_start::lives(m, p, parent);
+    resume(m, p, t);
+}
+/// Routine 0x93592: wait for the new round, then retire the old player object.
+pub fn resume(m: &mut Machine, p: &Program, t: u32) {
+    let parent = m.ram.l(t + PARENT);
     if m.ram.l(0x406ea4) == 0 {
         return;
     }

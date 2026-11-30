@@ -8304,3 +8304,76 @@ fn mirror_contact_pauses_owner_matches_original() {
         .unwrap();
     }
 }
+
+#[test]
+fn player_join_sound_countdown_matches_original() {
+    use ncv2_core::system::tasks;
+    let Some(roms) = roms() else { return };
+    let p = Program::new(&roms).unwrap();
+    let mut rng = Rng(0x95e5a);
+    // Both branch outcomes, normal lifetime, signed overflow and wraparound.
+    for timer in [0, 1, 2, 113, 114, 32767, 32768, 32769, 65535] {
+        for kind in [2, 3] {
+            let mut m = random_machine(&mut rng, 0);
+            tasks::init(&mut m.ram);
+            let parent = tasks::spawn(&mut m.ram, tasks::BLOCKS, 1).unwrap();
+            tasks::spawn(&mut m.ram, parent, 1).unwrap();
+            let t = tasks::spawn(&mut m.ram, parent, kind).unwrap();
+            m.ram.set_l(t + 28, 0x95e5a);
+            m.ram.set_w(t + 74, timer);
+            let differences = compare_region_port(&roms, &m, 0x95e5a, t, |m| {
+                pacman_arrangement::player_start::stop_join_sound(m, &p, t);
+            });
+            assert!(differences.is_empty(), "timer={timer}: {differences:?}");
+            let mut regs = Registers::default();
+            regs.a[5] = t;
+            regs.a[6] = 0x400800;
+            regs.d[0] = t;
+            record_region8_coverage(&roms, &m, 0x95e5a, regs);
+        }
+    }
+}
+
+#[test]
+fn other_player_continue_paths_match_original() {
+    use ncv2_core::system::{stats, tasks};
+    use pacman_arrangement::player_restart;
+    let Some(roms) = roms() else { return };
+    let p = Program::new(&roms).unwrap();
+    let mut rng = Rng(0x946fc);
+    for (entry, run) in [
+        (
+            0x946fc,
+            player_restart::other_player_continue as pacman_arrangement::Handler,
+        ),
+        (0x94854, player_restart::wait_other_player),
+    ] {
+        for case in 0..48 {
+            let mut m = random_machine(&mut rng, 0);
+            tasks::init(&mut m.ram);
+            let t = tasks::spawn(&mut m.ram, tasks::BLOCKS, 2).unwrap();
+            let object = tasks::spawn(&mut m.ram, t, 3).unwrap();
+            stats::reset_queue(&mut m.ram);
+            m.ram.set_l(t + 28, entry);
+            m.ram.set_b(t + 46, (case % 2) as u8);
+            m.ram.set_w(t + 16, ((case / 2) % 3) as u16);
+            m.ram.set_l(t + 72, if case % 4 == 0 { 0 } else { object });
+            m.ram
+                .set_l(0x406ede, if case % 3 == 0 { 0x408100 } else { 0xa72ca });
+            m.ram.set_w(0x406ef2, 345 + (case % 4) as u16);
+            m.ram.set_w(global(182), if case % 5 == 0 { 1 } else { 0 });
+            m.ram.set_w(global(240), (case % 2) as u16);
+            m.ram.set_b(global(195), (case % 4) as u8);
+            let differences = compare_region_port(&roms, &m, entry, t, |m| run(m, &p, t));
+            assert!(
+                differences.is_empty(),
+                "{entry:x} case={case}: {differences:?}"
+            );
+            let mut regs = Registers::default();
+            regs.a[5] = t;
+            regs.a[6] = 0x400800;
+            regs.d[0] = t;
+            record_region8_coverage(&roms, &m, entry, regs);
+        }
+    }
+}

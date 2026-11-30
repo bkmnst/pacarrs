@@ -70,6 +70,7 @@ pub const HANDLERS: &[Native] = &[
     native(0x93b18, animate),
     native(0x93bb4, second),
     native(0x93c92, retire),
+    native(0x93cbe, discard),
     Native {
         inherited: Residue {
             d: [0, u32::MAX, 0, 0, 0, 0, 0, 0],
@@ -181,4 +182,12 @@ const fn native(address: u32, run: crate::Handler) -> Native {
         },
         ..Native::new(address, run)
     }
+}
+
+/// Routine 0x93cbe: discard a player object and clear its owner's object link.
+pub fn discard(m: &mut Machine, p: &Program, t: u32) {
+    let parent = m.ram.l(t + PARENT);
+    m.ram.set_l(parent + 72, 0);
+    ncv2_core::system::tasks::kill_descendants(&mut m.ram, p.bytes(0, 0x100000), t).unwrap();
+    ncv2_core::system::tasks::kill(&mut m.ram, t).unwrap();
 }

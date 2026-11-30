@@ -244,7 +244,7 @@ fn letters(m: &mut Machine, p: &Program, t: u32) -> bool {
     true
 }
 /// Routine 0x14d22, specialized to game zero and the current player.
-fn record(m: &mut Machine, p: &Program, player: u8) {
+pub(crate) fn record(m: &mut Machine, p: &Program, player: u8) {
     let at = m.ram.l(global(1224));
     m.ram.set_w(at, 5);
     m.ram.set_w(
@@ -262,6 +262,11 @@ fn two_player_end(m: &mut Machine, p: &Program, t: u32) {
     }
     let player = m.ram.b(t + PLAYER);
     record(m, p, player);
+    finish_player(m, p, t);
+}
+/// Routine 0x94dc2: draw the finished player's banner and wait for a rejoin.
+pub(crate) fn finish_player(m: &mut Machine, p: &Program, t: u32) {
+    let player = m.ram.b(t + PLAYER);
     for (col, text) in [(2, 0x94f10), (3, 0x94f19)] {
         vdp::set(m, 1, col);
         vdp::set(m, 0, if player == 0 { 29 } else { 9 });

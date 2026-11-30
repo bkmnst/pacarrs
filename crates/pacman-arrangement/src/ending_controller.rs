@@ -12,6 +12,7 @@ pub const HANDLERS: &[Native] = &[
     Native::new(0x97bae, wait),
     Native::new(0x97bd0, fade),
     Native::new(0x97ce0, credits),
+    Native::new(0x9875c, two_players),
 ];
 /// Routine 0x97bae: resume after a delay and start a 200-frame fade.
 pub fn wait(m: &mut Machine, p: &Program, t: u32) {
@@ -70,6 +71,10 @@ pub fn fade(m: &mut Machine, p: &Program, t: u32) {
         two_players(m, p, t);
         return;
     }
+    after_results(m, p, t);
+}
+/// Routine 0x97c96: continue after the optional two-player comparison scene.
+pub(crate) fn after_results(m: &mut Machine, p: &Program, t: u32) {
     let player = m.ram.l(t + PLAYER);
     if player != 0 {
         m.ram.set_l(player + 28, 0x983da);
@@ -87,7 +92,7 @@ pub fn fade(m: &mut Machine, p: &Program, t: u32) {
     credits(m, p, t);
 }
 /// Routine 0x9875c reached by 0x97bd0: prepare the two-player scene.
-fn two_players(m: &mut Machine, p: &Program, t: u32) {
+pub fn two_players(m: &mut Machine, p: &Program, t: u32) {
     if m.ram.w(0x406f32) == 0 {
         return;
     }

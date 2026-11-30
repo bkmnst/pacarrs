@@ -1,12 +1,30 @@
-//! Player entry and life display (0x900d4, 0x90314, 0x9042e).
+//! Player entry and life display (0x900d4, 0x90314, 0x9042e, 0x95e5a).
 //! Task +46 selects the player; +78 holds the life count (inferred).
 use crate::{Native, program::Program, task, vdp};
-use ncv2_core::system::{Machine, global};
+use ncv2_core::system::{Machine, global, tasks};
 pub const HANDLERS: &[Native] = &[
     Native::new(0x9042e, spawn_player),
     Native::new(0x90314, erase),
     Native::new(0x900d4, start),
+    Native::new(0x95e5a, stop_join_sound),
 ];
+
+/// Routine 0x95e5a: stop the join sound when its signed word countdown expires.
+/// The second player's entry creates this child with task +74 = 114.
+pub fn stop_join_sound(m: &mut Machine, p: &Program, t: u32) {
+    const COUNTDOWN: u32 = 74;
+    let old = m.ram.w(t + COUNTDOWN);
+    m.ram.set_w(t + COUNTDOWN, old.wrapping_sub(1));
+    // SUBQ/BLE tests signed subtraction including overflow at -32768.
+    if old as i16 > 1 {
+        return;
+    }
+    let channels = ncv2_core::sound::SoundChannels::from_table(std::array::from_fn(|i| {
+        p.b(0x1481e + i as u32)
+    }));
+    ncv2_core::sound::stop(&mut m.ram, &channels, 396);
+    tasks::kill(&mut m.ram, t).unwrap();
+}
 
 /// Routine 0x877c2: clear and redraw the reserve-life tiles.
 pub fn lives(m: &mut Machine, _: &Program, t: u32) {

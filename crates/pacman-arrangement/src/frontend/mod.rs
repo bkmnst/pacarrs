@@ -2,6 +2,8 @@
 
 use pacman_arrangement::core_api::input;
 mod presentation;
+#[cfg(all(test, feature = "sdl3"))]
+mod soak;
 mod storage;
 mod wav;
 
@@ -967,7 +969,7 @@ mod crash_tests {
 #[cfg(all(test, feature = "sdl3"))]
 mod enhancement_tests {
     use super::*;
-    fn session(roms: &RomSet) -> Session {
+    pub(super) fn session(roms: &RomSet) -> Session {
         let core = PacmanArrangementCore::new(roms, None, Some(true)).unwrap();
         let image = *core.eeprom();
         Session {

@@ -1,4 +1,4 @@
-//! Player restart score/banner state (inferred), 0x943d2 and 0x9450c.
+//! Player restart score/banner state (inferred), 0x943d2, 0x9450c, 0x946fc and 0x94854.
 use crate::{Native, player_start, program::Program, vdp};
 use ncv2_core::system::{Machine, global};
 /// Player byte, start count, life count and pending restart word.
@@ -6,7 +6,12 @@ const PLAYER: u32 = 46;
 const STARTS: u32 = 76;
 const LIVES: u32 = 78;
 const RESTART: u32 = 98;
-pub const HANDLERS: &[Native] = &[Native::new(0x943d2, begin), Native::new(0x9450c, restart)];
+pub const HANDLERS: &[Native] = &[
+    Native::new(0x943d2, begin),
+    Native::new(0x9450c, restart),
+    Native::new(0x946fc, other_player_continue),
+    Native::new(0x94854, wait_other_player),
+];
 /// Routine 0x943d2: reset score accounting and draw both banner rows.
 pub fn begin(m: &mut Machine, p: &Program, t: u32) {
     reset_score(m, p, t);
@@ -81,4 +86,57 @@ fn banner(
         vdp::set(m, 0, if other { 9 } else { 29 });
         vdp::text_up(m, p, source);
     }
+}
+
+/// Routine 0x946fc: finish the old controller when the other player continues.
+pub fn other_player_continue(m: &mut Machine, p: &Program, t: u32) {
+    reset_score(m, p, t);
+    let object = m.ram.l(t + 72);
+    if object != 0 {
+        m.ram.set_l(object + 28, 0x93cbe);
+    }
+    let second = m.ram.b(t + PLAYER) != 0;
+    for (row, source) in [
+        (2, if second { 0x947f8 } else { 0x94772 }),
+        (3, if second { 0x94836 } else { 0x947b0 }),
+    ] {
+        vdp::set(m, 1, row);
+        vdp::set(m, 0, if second { 29 } else { 9 });
+        vdp::text_up(m, p, source);
+    }
+    m.ram.set_b(0x406eec + u32::from(second), 0);
+    m.ram.set_w(t + RESTART, 1);
+    m.ram.set_l(t + 28, 0x94854);
+    wait_other_player(m, p, t);
+}
+
+/// Routine 0x94854: wait for all children, restore colour and retire the controller.
+pub fn wait_other_player(m: &mut Machine, p: &Program, t: u32) {
+    for i in 0..16 {
+        m.ram.set_b(0x406b00 + i, m.ram.b(0x406b10 + i));
+    }
+    if m.ram.w(t + 16) != 0 {
+        return;
+    }
+    for i in 0..768 {
+        m.ram.set_b(0x406800 + i, m.ram.b(0x406b66 + i));
+    }
+    m.residue.d[7] = (m.residue.d[7] & 0xffff0000) | 65535;
+    m.ram.set_w(t + LIVES, 0);
+    reset_score(m, p, t);
+    m.ram.set_w(t + 94, 0);
+    m.ram.set_w(t + RESTART, 0);
+    let second = m.ram.b(t + PLAYER) != 0;
+    for (row, source) in [
+        (2, if second { 0x948fe } else { 0x9497c }),
+        (3, if second { 0x9493c } else { 0x949ba }),
+    ] {
+        vdp::set(m, 1, row);
+        vdp::set(m, 0, if second { 29 } else { 9 });
+        vdp::text_up(m, p, source);
+    }
+    crate::player_continue::record(m, p, m.ram.b(t + PLAYER));
+    m.ram.set_w(0x406ee2, 0);
+    crate::ghost_sprite::sound(m, p, m.ram.w(0x406ef2), 0);
+    crate::player_continue::finish_player(m, p, t);
 }

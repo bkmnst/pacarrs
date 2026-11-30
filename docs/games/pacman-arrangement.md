@@ -1339,3 +1339,68 @@ All 144 supplied high-region inventory entries are native (142 new ports and
 two preexisting background handlers), together with the spawned input-mask
 task `0xb0064`. See [the handler and commit ledger](../research/high-region-porting.md)
 for the differential coverage, mutation checks and full-game replay result.
+
+### Two-player soak regressions
+
+The deterministic gameplay soak found two previously unregistered branches:
+`0x95e5a`, the delayed stop for the second player's join sound, and the
+other-player continue chain `0x946fc` / `0x94854`. Both are now native and
+covered against the original code. The latter waits for **all** children to
+finish, restores the colour palette, clears the retired controller's score
+and lives, records its result, and enters the existing rejoin wait. Its
+initial banner is printed in the other player's column, as in the original.
+
+Verified countdown boundary: `0x95e5a` decrements task +74 with SUBQ.W/BLE;
+expiry includes signed overflow from `0x8000` to `0x7fff`. Testing only the
+wrapped result's sign would incorrectly keep the task alive at that boundary.
+The expiry stops sound code 396 in both command/state mailboxes before
+removing the child task.
+
+The all-rounds extension of the soak also reached `0xaf6d8`, the scheduled
+retirement of a high-region object during phase 12, and the complete two-player
+comparison scene `0x9875c..0x99a66`. Retirement subtracts five from the signed
+word X coordinate and removes the object at or beyond -310. The comparison
+scene now has native background setup, counting, decimal score display,
+winner/draw animation, win counters, wipe, and return to the round/ending.
+The ROM supplies its map, names and animation streams at runtime.
+
+Verified scene quirks: tally fields are incremented after displaying the old
+value, including the target value. The second player's winning actor repeatedly
+sets the shared winner marker at `0x99566`; the first player's animation does
+not. At the 150-frame result-hold cue, `BLE` consumes the sound request's flags:
+a delivered positive command holds the scene one more frame, while a muted
+request leaves Z set and starts the wipe immediately. These behaviours are
+preserved. The new comparison-scene/retirement tests cover all 1,130 decoded
+instruction PCs in the new handlers and their new shared helpers, excluding
+preexisting system/video service closures.
+
+The dispatch audit additionally registered scheduled continuations `0x93538`,
+`0x93592`, `0x8940e` and the bare return `0xb50f8`, and implemented the short
+player-object discard entry `0x93cbe`. A direct handler test compares each with
+the oracle; calling the same helper only from within its predecessor had
+previously left these dispatch holes undetected. The temporary assignment
+`0x8d1bc` in `ghost_combine` is replaced by its saved continuation before the
+handler yields, so it is not an outstanding scheduled entry.
+
+The spawn-target audit also found the collection demo entries `0x87cd0`,
+`0x87d18`, `0x87d42` and `0x87d80`. Their native ports preserve the demo
+countdown/fade, prompt colour cycling and the two alternating ROM control
+streams. Timed directions retain the cabinet button nibble. Differential
+coverage reaches all 80 instruction PCs, including countdown wraparound and
+both script choices. Separate idle tests exercise the standalone launch and
+the collection's demo launch context; the latter sets the original launch
+flag before INIT, rather than changing live gameplay RAM.
+
+Six deliberate mutations were rejected and reverted: join-sound countdown
+step, stopped sound channel, continue child-count boundary, object retirement
+speed, result tally increment, and wipe duration. The instruction coverage
+claims above exclude already-ported system/video fatal-service closures;
+inline comparison-scene object-allocation failures are exercised explicitly.
+
+An uninterrupted boss session subsequently won the battle and reached the
+final two-player ending results at frame 37,406. This exposed the three result
+word arrivals `0xb50a0`, `0xb50be`, `0xb50dc`: winner, draw and loser. Their
+native ports keep word wraparound, signed position comparisons and distinct
+terminal handlers (the winner/draw wave uses `0x99948`; the loser holds at
+`0xb50f8`). All 21 instructions are covered against the original, including
+both arrival boundaries and signed coordinate wraparound.

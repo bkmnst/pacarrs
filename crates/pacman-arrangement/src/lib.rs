@@ -71,6 +71,7 @@ pub mod start_prompts;
 pub mod task;
 pub mod transformation;
 pub mod vdp;
+pub mod versus;
 pub use boot::boot;
 
 use ncv2_core::program::DataError;
@@ -138,6 +139,8 @@ const MODULES: &[&[Native]] = &[
     map_animation::HANDLERS,
     bonus_object::HANDLERS,
     scene_sprites::HANDLERS,
+    versus::HANDLERS,
+    versus::actor::HANDLERS,
     attract::HANDLERS,
     continue_sprites::HANDLERS,
     intermission::HANDLERS,
